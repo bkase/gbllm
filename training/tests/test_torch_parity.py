@@ -732,3 +732,55 @@ def test_colab_train_packaging_and_dry_run(tmp_path: Path) -> None:
         ]
     )
     assert rc == 0
+
+
+def test_router_st_gate_forward_bit_exact_and_routes_task_gradient() -> None:
+    """Straight-through unit gate must keep forward bit-exact (== 1.0) while
+    delivering non-zero task CE gradients to TernaryNormRouter weights even
+    when aux_weight == 0."""
+    torch.manual_seed(123)
+    base_cfg = ModelConfig(
+        d_model=16,
+        d_ff=32,
+        n_blocks=2,
+        state_slots=16,
+        n_experts=4,
+        vocab=32,
+        router_type="ternary_norm",
+        router_temperature=4.0,
+        router_st_gate=False,
+        qat_weights=True,
+        qat_acts=True,
+    )
+    st_cfg = ModelConfig(**{**base_cfg.to_dict(), "router_st_gate": True})
+
+    m_base = GBModel(base_cfg)
+    m_base.calibrate_ternary_scales(0.7)
+    m_st = GBModel(st_cfg)
+    m_st.load_state_dict(m_base.state_dict(), strict=True)
+
+    x = torch.randint(0, 32, (2, 8))
+    y = torch.randint(0, 32, (2, 8))
+    h0 = m_base.init_state(2)
+
+    logits_base, h_base, aux_base = m_base(x, h0)
+    logits_st, h_st, aux_st = m_st(x, h0)
+
+    assert torch.equal(logits_base, logits_st)
+    assert torch.equal(h_base, h_st)
+    assert torch.equal(aux_base, aux_st)
+
+    # Pure CE loss (no aux) -> base router gets None/zero grad; ST router gets non-zero finite grad.
+    ce_base = torch.nn.functional.cross_entropy(logits_base.reshape(-1, 32), y.reshape(-1))
+    ce_base.backward()
+    for blk in m_base.blocks:
+        g = blk.router.weight.grad
+        assert g is None or torch.all(g == 0)
+
+    ce_st = torch.nn.functional.cross_entropy(logits_st.reshape(-1, 32), y.reshape(-1))
+    ce_st.backward()
+    for blk in m_st.blocks:
+        g = blk.router.weight.grad
+        assert g is not None
+        assert torch.isfinite(g).all()
+        assert g.abs().sum().item() > 0.0

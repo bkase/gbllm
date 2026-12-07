@@ -173,6 +173,10 @@ class ModelConfig:
     # Training-only positive temperature dividing ternary_norm STE scores before
     # aux softmax / z-loss (does not affect hard int32 top-1 dispatch).
     router_temperature: float = 1.0
+    # Training-only straight-through unit gate (`1.0 + (log_p_sel - log_p_sel.detach())`):
+    # forward value is bit-exact 1.0 (matching Game Boy hardware unit gate), while
+    # backward routes task CE/KL gradients into the router weights for specialization.
+    router_st_gate: bool = False
     qat_weights: bool = False
     qat_acts: bool = False
     lambda_zrouter: float = 1e-3
@@ -208,6 +212,7 @@ class ModelConfig:
             "router_rank": self.router_rank,
             "router_type": self.router_type,
             "router_temperature": self.router_temperature,
+            "router_st_gate": self.router_st_gate,
             "qat_weights": self.qat_weights,
             "qat_acts": self.qat_acts,
             "lambda_zrouter": self.lambda_zrouter,
@@ -370,6 +375,7 @@ class MoEBlock(nn.Module):
         super().__init__()
         self.n_experts = cfg.n_experts
         self.router_type = cfg.router_type
+        self.router_st_gate = cfg.router_st_gate
         self._qat_acts = cfg.qat_acts
         self.experts = nn.ModuleList([FFNExpert(cfg) for _ in range(cfg.n_experts)])
 
@@ -421,6 +427,19 @@ class MoEBlock(nn.Module):
             return probs, idx, onehot, zloss
         return self.router(normed, q_i32=q_i32)
 
+    def _apply_st_gate(
+        self,
+        out: torch.Tensor,
+        probs: torch.Tensor,
+        idx: torch.Tensor,
+    ) -> torch.Tensor:
+        if not self.router_st_gate:
+            return out
+        p_sel = probs.gather(1, idx.unsqueeze(1)).clamp(min=1e-7)
+        log_p_sel = torch.log(p_sel)
+        st_gate = 1.0 + (log_p_sel - log_p_sel.detach())
+        return out * st_gate
+
     def forward(self, x: torch.Tensor):
         x32 = x.float()
         if self.n_experts == 1:
@@ -463,6 +482,7 @@ class MoEBlock(nn.Module):
                 out_chunks.append(self.experts[e].delta_from_normed(sub))
         out_sorted = torch.cat(out_chunks, dim=0)
         out = torch.zeros_like(xf).index_copy(0, order, out_sorted)
+        out = self._apply_st_gate(out, probs, idx)
         x_out = (xf + out).reshape(*lead, d)
         return x_out, stats
 
@@ -491,6 +511,7 @@ class MoEBlock(nn.Module):
             [e.delta_from_normed(normed) for e in self.experts], dim=1
         )  # [N, E, D]
         sel_delta = torch.sum(onehot.unsqueeze(-1) * deltas, dim=1)
+        sel_delta = self._apply_st_gate(sel_delta, probs, idx)
         x_out = (xf + sel_delta).reshape(*lead, d)
         stats = {"onehot": onehot, "probs": probs, "zloss": zloss}
         return x_out, stats

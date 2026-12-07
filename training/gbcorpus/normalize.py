@@ -174,6 +174,15 @@ _WIKI_DISAMBIG_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PROSE_STUB_OR_LIST_RE = re.compile(
+    r"(?:^(?:List of |Timeline of |Index of |Outline of |Category:|Template:)|"
+    r"\bis a (?:commune|municipality|village|hamlet|parish|census-designated place|township|unincorporated community) in\b)",
+    re.IGNORECASE,
+)
+_BULLET_OR_YEAR_LIST_LINE_RE = re.compile(
+    r"^(?:[-*+]\s+|\d{1,4}\s*[-.)]\s+|[A-Z][A-Za-z0-9 .,'-]{0,30}:\s*$)"
+)
+
 _WIKI_TRAILING_SECTION_RE = re.compile(
     r"\n\s*(?:={2,}\s*)?"
     r"(?:References|Related pages|Other websites|See also|External links|"
@@ -201,6 +210,7 @@ class DropReason(str, Enum):
     EXCESSIVE_CODE = "excessive_code"
     BOILERPLATE = "boilerplate"
     REPETITIVE = "repetitive"
+    LIST_OR_STUB = "list_or_stub"
 
 
 @dataclass(frozen=True)
@@ -225,6 +235,9 @@ class FilterConfig:
     max_dup_ngram_ratio: float = 0.30
     ngram_size: int = 5
     strip_markdown: bool = True
+    prose_only: bool = False
+    max_bullet_line_ratio: float = 0.20
+    min_median_line_chars: int = 45
 
 
 @dataclass(frozen=True)
@@ -549,6 +562,35 @@ def clean_document(
                 raw_non_ascii_ratio=norm.raw_non_ascii_ratio,
                 unmappable_ratio=norm.unmappable_ratio,
             )
+
+        if cfg.prose_only:
+            if _PROSE_STUB_OR_LIST_RE.search(text[:300]):
+                return CleanResult(
+                    text=None,
+                    drop_reason=DropReason.LIST_OR_STUB,
+                    raw_non_ascii_ratio=norm.raw_non_ascii_ratio,
+                    unmappable_ratio=norm.unmappable_ratio,
+                )
+            bullet_lines = sum(
+                1 for ln in non_empty_lines if _BULLET_OR_YEAR_LIST_LINE_RE.match(ln)
+            )
+            if bullet_lines >= 2 and (bullet_lines / len(non_empty_lines)) > cfg.max_bullet_line_ratio:
+                return CleanResult(
+                    text=None,
+                    drop_reason=DropReason.LIST_OR_STUB,
+                    raw_non_ascii_ratio=norm.raw_non_ascii_ratio,
+                    unmappable_ratio=norm.unmappable_ratio,
+                )
+            if len(non_empty_lines) >= 5:
+                lengths = sorted(len(ln) for ln in non_empty_lines)
+                median_len = lengths[len(lengths) // 2]
+                if median_len < cfg.min_median_line_chars:
+                    return CleanResult(
+                        text=None,
+                        drop_reason=DropReason.LIST_OR_STUB,
+                        raw_non_ascii_ratio=norm.raw_non_ascii_ratio,
+                        unmappable_ratio=norm.unmappable_ratio,
+                    )
 
     # Boilerplate and Wikipedia disambiguation checks
     lowered = text.lower()
