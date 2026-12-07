@@ -147,13 +147,18 @@ fn sram_full_head_preserves_every_i24_logit_argmax_heap_and_is_faster() {
             Ok(RunOutcome::TrapHit { .. })
         ));
         if rom.rom[0x0147] == 0x1A {
-            // Poison the entire full-logit range after the boot prologue has
-            // enabled SRAM but before token execution. Parity therefore proves
-            // the epilogue explicitly zeroes every i24 accumulator; it cannot
-            // pass by relying on emulator/power-on RAM contents.
+            // Poison the entire full-logit range AND the T-MAC LUT workspace
+            // after the boot prologue has enabled SRAM but before token
+            // execution. Parity therefore proves the epilogue explicitly
+            // initializes every logit and every LUT entry; it cannot pass by
+            // relying on emulator/power-on RAM contents.
             for offset in 0..3 * t.vocab {
                 emu.poke(SRAM_FULL_LOGITS_BASE + offset as u16, 0xA5 ^ offset as u8)
                     .expect("poison SRAM logit byte");
+            }
+            for addr in 0xB000u16..=0xBFFF {
+                emu.poke(addr, 0x5A ^ addr as u8)
+                    .expect("poison SRAM LUT workspace");
             }
         }
         let start = emu.m_cycle_count_floor().0;
@@ -369,11 +374,16 @@ fn dense_d192_v1024_full_head_is_host_exact_and_under_30_seconds_per_token() {
         emu.run_fast_until_pc(rom.forward_pass_pc, budget),
         Ok(RunOutcome::TrapHit { .. })
     ));
-    // As in the compact parity gate, poison after cartridge init but before
-    // the exact production forward pass.
+    // As in the compact parity gate, poison both the full-logit range and the
+    // T-MAC SRAM LUT workspace after cartridge init but before the exact
+    // production forward pass.
     for offset in 0..3 * topology.vocab {
         emu.poke(SRAM_FULL_LOGITS_BASE + offset as u16, 0xD3)
             .expect("poison full logits");
+    }
+    for addr in 0xB000u16..=0xBFFF {
+        emu.poke(addr, 0xC7 ^ addr as u8)
+            .expect("poison SRAM LUT workspace");
     }
     let start = emu.m_cycle_count_floor().0;
     assert!(matches!(
@@ -396,13 +406,91 @@ fn dense_d192_v1024_full_head_is_host_exact_and_under_30_seconds_per_token() {
         host.argmax_full
     );
     assert!(
-        seconds <= 30.0,
-        "production dense token must fit 30 s: {m_cycles} M-cycles = {seconds:.3} s"
+        seconds <= 15.5,
+        "production dense token must fit 15.5 s after PR A1 lossless speedups: {m_cycles} M-cycles = {seconds:.3} s"
     );
     eprintln!(
         "dense d192/V1024 production: banks={}, driver={} B, {m_cycles} M-cycles = {seconds:.3} s/token",
         rom.bank_count, rom.driver_bytes
     );
+
+    // Multi-token prompt warmup: intermediate tokens run `advance_state` only
+    // (state parity at every boundary, <0.1s/token), while the final prompt
+    // token runs the full forward and matches all 1,024 logits bit-for-bit.
+    let multi_prompt = [7u16, 300, 1023];
+    let mut multi_state = lowered.zero_state();
+    let mut host_states = Vec::with_capacity(multi_prompt.len());
+    let mut final_host = None;
+    for &pid in &multi_prompt {
+        let tr = lowered.forward_at(usize::from(pid), &mut multi_state);
+        host_states.push(multi_state.clone());
+        final_host = Some(tr);
+    }
+    let final_host = final_host.expect("nonempty prompt");
+    let expected_multi_logits: Vec<u8> = final_host
+        .logit_pages
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes()[..3].to_vec())
+        .collect();
+
+    let mut emu2 = Emulator::builder()
+        .boot_mode(BootMode::PostBootDmg)
+        .policy(DeterminismPolicy::default())
+        .trace_drop_policy(TraceDropPolicy::HaltAndError)
+        .load_rom(&rom.rom)
+        .expect("reload production dense subword ROM");
+    assert!(matches!(
+        emu2.run_fast_until_pc(rom.idle_pc, budget),
+        Ok(RunOutcome::TrapHit { .. })
+    ));
+    for (i, &pid) in multi_prompt.iter().enumerate() {
+        let b = pid.to_le_bytes();
+        emu2.poke(rom.prompt_ids_addr + (2 * i) as u16, b[0])
+            .expect("prompt low");
+        emu2.poke(rom.prompt_ids_addr + (2 * i) as u16 + 1, b[1])
+            .expect("prompt high");
+    }
+    emu2.poke(rom.prompt_len_addr, multi_prompt.len() as u8)
+        .expect("prompt length");
+    emu2.poke(S_RNG_ADDR, 0xED).expect("seed low");
+    emu2.poke(S_RNG_ADDR + 1, 0x5E).expect("seed high");
+    emu2.poke(rom.go_addr, 1).expect("start multi-token warmup");
+
+    for (idx, expected_state) in host_states.iter().enumerate() {
+        if idx > 0 {
+            emu2.step().expect("step past warm boundary");
+        }
+        let wstart = emu2.m_cycle_count_floor().0;
+        assert!(matches!(
+            emu2.run_fast_until_pc(rom.warm_boundary_pc, budget),
+            Ok(RunOutcome::TrapHit { .. })
+        ));
+        let wcycles = emu2.m_cycle_count_floor().0.saturating_sub(wstart);
+        let expected_state_bytes: Vec<u8> = expected_state
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(
+            emu2.peek_range(rom.layout.state, expected_state_bytes.len())
+                .expect("read warm state"),
+            expected_state_bytes,
+            "state must match host at warm boundary {idx}"
+        );
+        if idx + 1 < multi_prompt.len() {
+            assert!(
+                wcycles < 500_000,
+                "intermediate prompt token {idx} should skip FFN/head via advance_state (got {wcycles} M-cycles)"
+            );
+        } else {
+            assert_eq!(
+                emu2.peek_range(SRAM_FULL_LOGITS_BASE, expected_multi_logits.len())
+                    .expect("read final warm full logits"),
+                expected_multi_logits,
+                "all 1,024 logits after fast multi-token prompt warmup are bit-exact"
+            );
+        }
+    }
 }
 
 #[test]

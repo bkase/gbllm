@@ -3134,6 +3134,22 @@ fn build_state_subword_shell_rom_impl(
     a_to(&mut asm, S_INPUT_ADDR);
     asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
     a_to(&mut asm, S_INPUT_HI_ADDR);
+    // Intermediate prompt tokens only need `advance_state` (embedding load +
+    // recurrent update); the final prompt token runs the full forward pass to
+    // materialize logits for sampling token 0.
+    a_from(&mut asm, sh.widx);
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    ld_rr(&mut asm, Reg8::B, Reg8::A);
+    a_from(&mut asm, tw.token_len);
+    asm.i(Instr::CpA {
+        src: AluSrc8::Reg(Reg8::B),
+    });
+    asm.jr(Some(Cond::Z), "ss_warm_last");
+    asm.call("advance_state");
+    asm.jr(None, "subword_warm_boundary");
+    asm.label("ss_warm_last");
     asm.call("subword_forward_pass");
     asm.label("subword_warm_boundary");
     a_from(&mut asm, sh.widx);
@@ -3616,6 +3632,22 @@ fn build_state_subword_demo_rom_impl(
     a_to(&mut asm, S_INPUT_ADDR);
     asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
     a_to(&mut asm, S_INPUT_HI_ADDR);
+    // Intermediate prompt tokens only advance the recurrent state; the final
+    // prompt token runs the full forward pass (a 1-token prompt always runs
+    // the full forward pass).
+    a_from(&mut asm, sh.widx);
+    asm.i(Instr::Inc8 {
+        dst: gbf_asm::isa::IncDec8Target::Reg(Reg8::A),
+    });
+    ld_rr(&mut asm, Reg8::B, Reg8::A);
+    a_from(&mut asm, plen_addr);
+    asm.i(Instr::CpA {
+        src: AluSrc8::Reg(Reg8::B),
+    });
+    asm.jr(Some(Cond::Z), "dsh_warm_last");
+    asm.call("advance_state");
+    asm.jr(None, "demo_warm_boundary");
+    asm.label("dsh_warm_last");
     asm.call("forward_pass");
     asm.label("demo_warm_boundary");
     a_from(&mut asm, sh.widx);
