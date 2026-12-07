@@ -11,13 +11,13 @@ use gbf_data::bpe::BpeModel;
 use gbf_foundation::sha256;
 use gbf_kernel::asm_impl_shell::{
     SUBWORD_FONT_BYTES, SUBWORD_NEWLINE_BYTE, SubwordShellRom,
-    build_state_subword_shell_rom_with_seed,
+    build_state_subword_shell_rom_with_seed, is_supported_interactive_subword_topology,
 };
 use gbf_kernel::asm_impl_state::{
     PagedHeadStorage, S_RNG_ADDR, S_SAMPLED_ADDR, S_SAMPLED_HI_ADDR, WeightLowering,
 };
 use gbf_kernel::decode::{SamplerConfig, SamplerConfigError};
-use gbf_kernel::state_model_ref::{IntStateLoweredModel, LogitPaging, StateTopology};
+use gbf_kernel::state_model_ref::{IntStateLoweredModel, StateTopology};
 use serde::Serialize;
 
 use crate::import_state_checkpoint::{StateCheckpointImportError, import_state_checkpoint};
@@ -65,10 +65,20 @@ impl StatefulSubwordProgram {
         topology: StateTopology,
         tokenizer: &BpeModel,
     ) -> Result<Self, InteractiveSubwordCompileError> {
-        if topology.is_moe() || topology.logit_paging != LogitPaging::Paged {
+        if !is_supported_interactive_subword_topology(topology) {
             return Err(InteractiveSubwordCompileError::UnsupportedProgram {
-                reason: "interactive subword profile requires a dense paged-vocabulary recurrent checkpoint"
-                    .to_string(),
+                reason: format!(
+                    "interactive subword profile requires a dense paged-vocabulary recurrent checkpoint \
+                     or production MoE paged checkpoint (d192/ff384/slots192/6blk, 2<=E<=16, V in {{1024, 2048}}); \
+                     got d_model={} d_ff={} slots={} blocks={} experts={} vocab={} paging={:?}",
+                    topology.d_model,
+                    topology.d_ff,
+                    topology.state_slots,
+                    topology.n_blocks,
+                    topology.n_experts,
+                    topology.vocab,
+                    topology.logit_paging,
+                ),
             });
         }
         if tokenizer.vocab_size() != topology.vocab {
@@ -123,6 +133,7 @@ pub struct StatefulSubwordProgramFacts {
     pub n_blocks: usize,
     pub state_slots: usize,
     pub n_experts: usize,
+    pub router_kind: &'static str,
     pub vocab: usize,
     pub token_id_width_bits: u8,
     pub tokenizer_merges: usize,
@@ -172,14 +183,24 @@ pub struct InteractiveSubwordStageCoverage {
 }
 
 impl InteractiveSubwordStageCoverage {
-    fn current() -> Self {
+    fn current(lowering: WeightLowering, is_moe: bool) -> Self {
+        let program_stage = if is_moe {
+            "StatefulSubwordProgram construction (MoE recurrent + byte-BPE)"
+        } else {
+            "StatefulSubwordProgram construction (dense recurrent + byte-BPE)"
+        };
+        let backend_stage = match lowering {
+            WeightLowering::V3 => "V3 weights-as-code stateful subword backend",
+            WeightLowering::V2Dispatch => "V2Dispatch base-81 stateful subword backend",
+            WeightLowering::TmacPacked => "TmacPacked Gray-order T-MAC stateful subword backend",
+        };
         Self {
             real_dataflow: vec![
                 "import_state_checkpoint (manifest topology + per-tensor sha256)",
-                "StatefulSubwordProgram construction (dense recurrent + byte-BPE)",
+                program_stage,
                 "IntStateLoweredModel integer lowering",
                 "WRAM and SramFull wide-head storage planning",
-                "V3 weights-as-code stateful subword backend",
+                backend_stage,
                 "gbf-asm MBC5+RAM ROM assembly",
             ],
             not_wired: vec![
@@ -308,6 +329,7 @@ fn lowering_name(lowering: WeightLowering) -> &'static str {
     match lowering {
         WeightLowering::V3 => "V3",
         WeightLowering::V2Dispatch => "V2Dispatch",
+        WeightLowering::TmacPacked => "TmacPacked",
     }
 }
 
@@ -382,6 +404,7 @@ pub fn compile_interactive_subword(
             n_blocks: topology.n_blocks,
             state_slots: topology.state_slots,
             n_experts: topology.n_experts,
+            router_kind: lowered_model.router_kind_name(),
             vocab: topology.vocab,
             token_id_width_bits: 16,
             tokenizer_merges: program.merges.len(),
@@ -410,8 +433,12 @@ pub fn compile_interactive_subword(
             rom_bytes: rom.rom.len(),
             bank_count: rom.bank_count,
             rom_size: format!("{:?}", rom.rom_size),
-            cartridge: "MBC5+RAM",
-            cartridge_ram_bytes: 8 * 1024,
+            cartridge: if rom.rom[0x0147] == 0x1A {
+                "MBC5+RAM"
+            } else {
+                "MBC5"
+            },
+            cartridge_ram_bytes: if rom.rom[0x0149] == 0x02 { 8 * 1024 } else { 0 },
             driver_bytes: rom.driver_bytes,
             ui_bank_bytes: rom.ui_bank_bytes,
             tokenizer_bank_bytes: rom.tokenizer_bank_bytes,
@@ -427,7 +454,10 @@ pub fn compile_interactive_subword(
             token_boundary_pc: rom.token_boundary_pc,
             generation_done_pc: rom.gen_done_pc,
         },
-        stage_coverage: InteractiveSubwordStageCoverage::current(),
+        stage_coverage: InteractiveSubwordStageCoverage::current(
+            rom.weight_lowering,
+            topology.is_moe(),
+        ),
     };
 
     Ok(CompiledInteractiveSubword {
@@ -553,5 +583,83 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn compiles_synthetic_ternary_norm_moe_export_and_reports_tmac_packed() {
+        let topo = StateTopology {
+            n_experts: 2,
+            ..StateTopology::D192_MOE
+        };
+        let ck = gbf_kernel::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo, 31);
+        let uniq = format!(
+            "gbf-codegen-tmac-moe-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let ckpt_dir = root.join("ckpt");
+        let out_dir = root.join("out");
+        let tok_path = root.join("tokenizer.json");
+        std::fs::create_dir_all(&ckpt_dir).expect("create ckpt dir");
+        crate::import_state_checkpoint::write_synthetic_ternary_norm_moe_export(&ckpt_dir, &ck)
+            .expect("write synthetic ternary_norm export");
+
+        // Build a valid 1024-token gbllm_bpe.v2 artifact.
+        let mut merges = Vec::with_capacity(1024 - 256);
+        let mut id_bytes_hex = serde_json::Map::with_capacity(1024);
+        for b in 0..=u8::MAX {
+            id_bytes_hex.insert(b.to_string(), serde_json::json!(format!("{b:02x}")));
+        }
+        for rank in 0..(1024 - 256) {
+            let a = (rank / 256) as u16;
+            let b = (rank % 256) as u16;
+            merges.push((a, b));
+            id_bytes_hex.insert(
+                (256 + rank).to_string(),
+                serde_json::json!(format!("{:02x}{:02x}", a as u8, b as u8)),
+            );
+        }
+        let tok_doc = serde_json::json!({
+            "format": "gbllm_bpe.v2",
+            "base_vocab": 256,
+            "vocab_size": 1024,
+            "merges": merges,
+            "id_bytes_hex": id_bytes_hex,
+        });
+        std::fs::write(
+            &tok_path,
+            serde_json::to_vec(&tok_doc).expect("serialize tokenizer"),
+        )
+        .expect("write tokenizer");
+
+        let opts = InteractiveSubwordCompileOptions {
+            n_tokens: 4,
+            top_k: 4,
+            temperature: 0.6,
+            rng_seed: 0x5EED,
+        };
+        let compiled = compile_interactive_subword(&ckpt_dir, &tok_path, &opts)
+            .expect("compile ternary_norm MoE interactive subword cartridge");
+        let outputs =
+            write_interactive_subword_outputs(&compiled, &out_dir).expect("write compiler outputs");
+        let report_text = std::fs::read_to_string(&outputs.report_path).expect("read build report");
+        let report: serde_json::Value =
+            serde_json::from_str(&report_text).expect("parse build report");
+        assert_eq!(report["program"]["n_experts"], 2);
+        assert_eq!(report["program"]["router_kind"], "ternary_norm");
+        assert_eq!(report["rom"]["weight_lowering"], "TmacPacked");
+        assert_eq!(report["rom"]["paged_head_storage"], "SramFull");
+        assert_eq!(report["rom"]["cartridge"], "MBC5+RAM");
+        assert_eq!(report["rom"]["cartridge_ram_bytes"], 8192);
+        assert!(
+            report["rom"]["bank_count"].as_u64().unwrap() <= 512,
+            "bank_count={}",
+            report["rom"]["bank_count"]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

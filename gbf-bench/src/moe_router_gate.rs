@@ -11,7 +11,9 @@
 //! divergences; on any divergence it reports the `raw[top1] - raw[top2]`
 //! margins on both sides so a genuine near-tie is distinguishable from a bug.
 
-use gbf_kernel::state_model_ref::{IntStateLoweredModel, LoweredBlockFfn, STATE_RESID_ONE};
+use gbf_kernel::state_model_ref::{
+    IntStateLoweredModel, LoweredBlockFfn, LoweredMoeRouter, STATE_RESID_ONE,
+};
 
 /// One router comparison at a single (position, block).
 #[derive(Debug, Clone)]
@@ -129,13 +131,17 @@ pub fn run_router_fixed_point_gate(
         let trace = lowered.forward_at_route_audit(input, &mut state, &mut audit);
 
         for (block, x_i24) in &audit {
-            let LoweredBlockFfn::Moe {
-                router,
-                fixed_router,
-                ..
-            } = &lowered.block_ffns[*block]
-            else {
+            let LoweredBlockFfn::Moe { router, .. } = &lowered.block_ffns[*block] else {
                 unreachable!("audited block {block} is MoE");
+            };
+            let LoweredMoeRouter::Rank2 {
+                reference: router,
+                fixed: fixed_router,
+            } = router
+            else {
+                // `ternary_norm` has no separate f32 low-rank router; its integer
+                // dot product is already exact on both host and ROM.
+                continue;
             };
 
             // f32 reference on the exact dequantized residual.

@@ -76,8 +76,8 @@ use crate::asm_impl_model::{
 };
 use crate::asm_impl_state::{
     PagedHeadStorage, S_INPUT_ADDR, S_RNG_ADDR, S_SAMPLED_ADDR, S_STACK_TOP, ShellWram,
-    StateWramLayout, WeightLowering, assemble_state_rom, emit_paged_head_storage_init,
-    emit_state_forward_body, emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
+    StateWramLayout, WeightLowering, assemble_state_rom, emit_sram_init, emit_state_forward_body,
+    emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
     plan_state_rom_with_paged_head_storage, set_bank,
 };
 use crate::state_model_ref::IntStateLoweredModel;
@@ -1583,9 +1583,12 @@ pub fn build_state_shell_rom_lowered(
     let sh = layout
         .shell
         .expect("shell layout allocates the shell block");
-    // Direct V2 spends bank-0 bytes on its 81 threaded handlers. Relocate the
-    // exact isqrt routine so the sampler/UI shell still fits the driver window.
-    let relocate_isqrt = lowering == WeightLowering::V2Dispatch;
+    // Direct V2 and T-MAC relocate `isqrt48` so the sampler/UI shell retains
+    // generous headroom in bank 0.
+    let relocate_isqrt = matches!(
+        lowering,
+        WeightLowering::V2Dispatch | WeightLowering::TmacPacked
+    );
     let mut plan = plan_state_rom_with(model, layout, 1, lowering, relocate_isqrt)?;
     // Drive the inference animation: `chunk_run` calls `anim_tick` once per
     // weight chunk (SP-safe between chunks). Only the shell enables this.
@@ -1607,7 +1610,7 @@ pub fn build_state_shell_rom_lowered(
     let mut asm = ModelAsm::new(ENTRY_POINT);
     asm.i(Instr::Di);
     ld16(&mut asm, Reg16Data::SP, S_STACK_TOP);
-    emit_paged_head_storage_init(&mut asm, plan.paged_head_storage);
+    emit_sram_init(&mut asm, plan.uses_sram());
     // zero the shell WRAM block
     ld16(&mut asm, Reg16Data::HL, sh.prompt);
     ld_r_imm(&mut asm, Reg8::B, (sh.end - sh.prompt) as u8);
@@ -2966,6 +2969,32 @@ pub fn build_state_subword_shell_rom_with_seed(
     )
 }
 
+/// Whether a stateful topology is admitted by the interactive subword shell
+/// (`gbf compile --profile interactive-subword-dmg` and
+/// [`build_state_subword_shell_rom`]).
+///
+/// Admits:
+/// - Any dense `LogitPaging::Paged` topology (existing behavior; `V3` lowering).
+/// - Production MoE `LogitPaging::Paged` topologies (`d_model == 192`,
+///   `d_ff == 384`, `state_slots == 192`, `n_blocks == 6`, `2 <= n_experts <= 16`,
+///   `vocab in {1024, 2048}`), which automatically select
+///   `WeightLowering::TmacPacked + PagedHeadStorage::SramFull`.
+#[must_use]
+pub fn is_supported_interactive_subword_topology(t: crate::state_model_ref::StateTopology) -> bool {
+    if t.logit_paging != crate::state_model_ref::LogitPaging::Paged {
+        return false;
+    }
+    if !t.is_moe() {
+        return true;
+    }
+    t.d_model == 192
+        && t.d_ff == 384
+        && t.state_slots == 192
+        && t.n_blocks == 6
+        && (2..=16).contains(&t.n_experts)
+        && matches!(t.vocab, 1024 | 2048)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_state_subword_shell_rom_impl(
     model: &IntStateLoweredModel,
@@ -2996,9 +3025,14 @@ fn build_state_subword_shell_rom_impl(
     }
     let t = model.topology;
     validate_subword_tokenizer(t.vocab, id_bytes, merges)?;
-    if t.is_moe() || t.logit_paging != crate::state_model_ref::LogitPaging::Paged {
+    if !is_supported_interactive_subword_topology(t) {
         return Err(ModelRomError::UnsupportedTopology {
-            detail: "interactive subword shell requires a dense Paged model".to_string(),
+            detail: format!(
+                "interactive subword shell requires a dense Paged model or production MoE Paged model \
+                 (d192/ff384/slots192/6blk, 2<=E<=16, V in {{1024, 2048}}); got d_model={} d_ff={} \
+                 slots={} blocks={} experts={} vocab={} paging={:?}",
+                t.d_model, t.d_ff, t.state_slots, t.n_blocks, t.n_experts, t.vocab, t.logit_paging
+            ),
         });
     }
 
@@ -3023,14 +3057,21 @@ fn build_state_subword_shell_rom_impl(
         "interactive tokenizer indexes prompt storage through L"
     );
     let tw = SubwordTokenizerWram::at(sh);
-    let storage = subword_demo_paged_head_storage(t, &layout);
+    let (lowering, storage) = if t.is_moe() {
+        (WeightLowering::TmacPacked, PagedHeadStorage::SramFull)
+    } else {
+        (
+            WeightLowering::V3,
+            subword_demo_paged_head_storage(t, &layout),
+        )
+    };
     // UI + tokenizer + id_bytes banks follow the model tables.
     let extra_banks = 2 + geom.bank_count;
     let plan = plan_state_rom_with_paged_head_storage(
         model,
         layout,
         extra_banks,
-        WeightLowering::V3,
+        lowering,
         true,
         storage,
     )?;
@@ -3052,7 +3093,7 @@ fn build_state_subword_shell_rom_impl(
     let mut asm = ModelAsm::new(ENTRY_POINT);
     asm.i(Instr::Di);
     ld16(&mut asm, Reg16Data::SP, S_STACK_TOP);
-    emit_paged_head_storage_init(&mut asm, plan.paged_head_storage);
+    emit_sram_init(&mut asm, plan.uses_sram());
     // Clear typed bytes, controls, token ids and render scratch. The final
     // 0x40-byte row buffer is overwritten before each render.
     ld16(&mut asm, Reg16Data::HL, sh.prompt);
@@ -3512,7 +3553,7 @@ fn build_state_subword_demo_rom_impl(
     let mut asm = ModelAsm::new(ENTRY_POINT);
     asm.i(Instr::Di);
     ld16(&mut asm, Reg16Data::SP, S_STACK_TOP);
-    emit_paged_head_storage_init(&mut asm, plan.paged_head_storage);
+    emit_sram_init(&mut asm, plan.uses_sram());
     // zero the shell control block (go/plen/cursors); the prompt-id buffer is
     // host-poked, so it lives above `sh.end` and is not cleared here.
     ld16(&mut asm, Reg16Data::HL, sh.prompt);
@@ -3851,15 +3892,20 @@ mod tests {
     /// learned token is a distinct pair of base bytes, which keeps this helper
     /// independent of the gbf-data artifact while exercising the cartridge's
     /// full 768-rank table.
-    fn synthetic_subword_tables() -> (Vec<Vec<u8>>, Vec<(u16, u16)>) {
+    fn synthetic_subword_tables_for_vocab(vocab: usize) -> (Vec<Vec<u8>>, Vec<(u16, u16)>) {
+        assert!(vocab >= 256);
         let mut id_bytes: Vec<Vec<u8>> = (0..=u8::MAX).map(|byte| vec![byte]).collect();
-        let mut merges = Vec::with_capacity(1024 - 256);
-        for rank in 0..(1024 - 256) {
+        let mut merges = Vec::with_capacity(vocab - 256);
+        for rank in 0..(vocab - 256) {
             let pair = ((rank / 256) as u16, (rank % 256) as u16);
             merges.push(pair);
             id_bytes.push(vec![pair.0 as u8, pair.1 as u8]);
         }
         (id_bytes, merges)
+    }
+
+    fn synthetic_subword_tables() -> (Vec<Vec<u8>>, Vec<(u16, u16)>) {
+        synthetic_subword_tables_for_vocab(1024)
     }
 
     #[test]
@@ -4068,5 +4114,82 @@ mod tests {
             assert!(*id < 76, "id {id} outside charset_v1");
             assert_ne!(*id, SHELL_NEWLINE_ID);
         }
+    }
+
+    #[test]
+    fn typed_subword_shell_admits_production_moe_with_tmac_packed_and_sram_full() {
+        let cfg = crate::decode::SamplerConfig::new(8, 2253).expect("sampler");
+        let font = vec![0u8; SUBWORD_FONT_BYTES];
+
+        // E=16, V=1024, ternary_norm.
+        let topo_e16 = crate::state_model_ref::StateTopology {
+            n_experts: 16,
+            ..crate::state_model_ref::StateTopology::D192_MOE
+        };
+        assert!(is_supported_interactive_subword_topology(topo_e16));
+        let ck_e16 =
+            crate::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo_e16, 17);
+        let lowered_e16 = IntStateLoweredModel::lower(&ck_e16).expect("E=16 lowers");
+        let (id_bytes, merges) = synthetic_subword_tables();
+        let rom_e16 =
+            build_state_subword_shell_rom(&lowered_e16, &cfg, 2, &font, &id_bytes, &merges)
+                .expect("E=16 V=1024 ternary_norm interactive subword shell builds");
+        assert_eq!(rom_e16.weight_lowering, WeightLowering::TmacPacked);
+        assert_eq!(rom_e16.paged_head_storage, PagedHeadStorage::SramFull);
+        assert_eq!((rom_e16.rom[0x0147], rom_e16.rom[0x0149]), (0x1A, 0x02));
+        assert!(rom_e16.bank_count <= 512, "banks={}", rom_e16.bank_count);
+        assert!(usize::from(ENTRY_POINT) + rom_e16.driver_bytes <= usize::from(CHUNK_ENTRY));
+
+        // E=8, V=1024, legacy rank2_fp32 also builds under TmacPacked + SramFull.
+        let ck_r2 = crate::state_model_ref::synthetic_moe_state_checkpoint(
+            crate::state_model_ref::StateTopology::D192_MOE,
+            19,
+        );
+        let lowered_r2 = IntStateLoweredModel::lower(&ck_r2).expect("Rank2 E=8 lowers");
+        let rom_r2 = build_state_subword_shell_rom(&lowered_r2, &cfg, 2, &font, &id_bytes, &merges)
+            .expect("Rank2 E=8 V=1024 interactive subword shell builds");
+        assert_eq!(rom_r2.weight_lowering, WeightLowering::TmacPacked);
+        assert_eq!(rom_r2.paged_head_storage, PagedHeadStorage::SramFull);
+        assert!(rom_r2.bank_count <= 512, "banks={}", rom_r2.bank_count);
+
+        // E=16, V=2048, ternary_norm also builds within 512 banks.
+        let topo_v2048 = crate::state_model_ref::StateTopology {
+            vocab: 2048,
+            n_experts: 16,
+            ..crate::state_model_ref::StateTopology::D192_MOE
+        };
+        assert!(is_supported_interactive_subword_topology(topo_v2048));
+        let ck_v2048 =
+            crate::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo_v2048, 23);
+        let lowered_v2048 = IntStateLoweredModel::lower(&ck_v2048).expect("V=2048 lowers");
+        let (id_bytes_2048, merges_2048) = synthetic_subword_tables_for_vocab(2048);
+        let rom_v2048 = build_state_subword_shell_rom(
+            &lowered_v2048,
+            &cfg,
+            2,
+            &font,
+            &id_bytes_2048,
+            &merges_2048,
+        )
+        .expect("E=16 V=2048 ternary_norm interactive subword shell builds");
+        assert_eq!(rom_v2048.weight_lowering, WeightLowering::TmacPacked);
+        assert_eq!(rom_v2048.paged_head_storage, PagedHeadStorage::SramFull);
+        assert!(
+            rom_v2048.bank_count <= 512,
+            "banks={}",
+            rom_v2048.bank_count
+        );
+
+        // Unsupported MoE topologies are rejected cleanly.
+        let bad_e17 = crate::state_model_ref::StateTopology {
+            n_experts: 17,
+            ..crate::state_model_ref::StateTopology::D192_MOE
+        };
+        assert!(!is_supported_interactive_subword_topology(bad_e17));
+        let bad_v512 = crate::state_model_ref::StateTopology {
+            vocab: 512,
+            ..crate::state_model_ref::StateTopology::D192_MOE
+        };
+        assert!(!is_supported_interactive_subword_topology(bad_v512));
     }
 }
