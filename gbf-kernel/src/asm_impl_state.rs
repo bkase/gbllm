@@ -52,7 +52,7 @@
 
 use std::collections::BTreeMap;
 
-use gbf_asm::encoder::EncodedSection;
+use gbf_asm::encoder::{EncodedSection, encode_instr};
 use gbf_asm::isa::{
     AluSrc8, BitIndex, CbTarget, Cond, HighDirectOffset, IncDec8Target, Instr, Reg8, Reg16Addr,
     Reg16Data, Reg16Stack,
@@ -62,10 +62,10 @@ use gbf_asm::rom::{CartridgeHeader, ENTRY_POINT, MbcType, RamSize, RomSize, asse
 use gbf_asm::section::SectionId;
 
 use crate::asm_impl_model::{
-    BANK_BYTES, CHUNK_ENTRY, DIV_NUM, DIV_T1, DIV_T2, IPTR, LANE, MBC5_ROMB0, MBC5_ROMB1,
-    MODEL_STACK_TOP, ModelAsm, ModelRomError, OPTR, PTR, ROWCNT, SIGN, SPSAVE, SPTR,
-    V2_MATRIX_END_WIDE, V2_ROW_END_WIDE, V2_SEG_MID, V2_TABLE_LEN, XPTR, a_from, a_to,
-    abs_de_store_sign, build_matvec_chunks_at, build_matvec_chunks_wide, build_matvec_stream_i16,
+    BANK_BYTES, CHUNK_ENTRY, DIV_NUM, IPTR, LANE, MBC5_ROMB0, MBC5_ROMB1, MODEL_STACK_TOP,
+    ModelAsm, ModelRomError, OPTR, PTR, ROWCNT, SIGN, SPSAVE, SPTR, V2_MATRIX_END_WIDE,
+    V2_ROW_END_WIDE, V2_SEG_MID, V2_TABLE_LEN, XPTR, a_from, a_to, abs_de_store_sign,
+    build_matvec_chunks_at, build_matvec_chunks_wide, build_matvec_stream_i16,
     build_matvec_stream_wide, emit_copy_bytes, emit_mul16, emit_mul16x8, emit_udiv254, ld_r_imm,
     ld_rr, ld16, load_de_via_ptr, mem_add, mem_copy, mem_shl1, mem_shr1, mem_sub_into,
     smallest_rom_size, zero_mem,
@@ -166,8 +166,18 @@ const SIGN2: u16 = 0xC378; // 1 byte (state sign)
 const HI8: u16 = 0xC379; // 1 byte (norm squaring high byte)
 const DPTR: u16 = 0xC37A; // 2 bytes decay table pointer
 const HPTR: u16 = 0xC37C; // 2 bytes state pointer
-const WPTR: u16 = 0xC37E; // 2 bytes weight pointer
-const ACC4_HI: u8 = 0x80; // smv out-matvec accumulator, HRAM 0xFF80..=0xFF83 (LDH: 3-cycle)
+// T-MAC 4x2-bit plane SRAM head HRAM scratch (0xFF90..=0xFFAC, 3-cycle LDH).
+// Disjoint from WRAM/stack; live only during the SramFull head epilogue.
+const HRAM_TMAC_Q: u8 = 0x90; // 16 bytes: 4 x (q_i: i16 LE, -q_i: i16 LE)
+const HRAM_TMAC_OUT_LO: u8 = 0xA0; // 2 bytes: SRAM logit output cursor
+const HRAM_TMAC_OUT_HI: u8 = 0xA1;
+const HRAM_TMAC_ROW_LO: u8 = 0xA2; // 2 bytes: DJNZ row counter (or group counter in LUT build)
+const HRAM_TMAC_ROW_HI: u8 = 0xA3;
+const HRAM_TMAC_H0: u8 = 0xA4; // 3 bytes: Horner i24 accumulator / C_off fill bytes
+const HRAM_TMAC_H1: u8 = 0xA5;
+const HRAM_TMAC_H2: u8 = 0xA6;
+const HRAM_TMAC_LANE: u8 = 0xAB; // 1 byte: group lane cursor during tile LUT build
+const HRAM_TMAC_PAGE: u8 = 0xAC; // 1 byte: destination SRAM page cursor during tile LUT build
 const OEP_A: u16 = 0xC388; // 5 bytes out-epilogue product
 const XP2: u16 = 0xC390; // 2 bytes secondary pointer
 const YPTR: u16 = 0xC394; // 2 bytes y dump pointer
@@ -1492,131 +1502,191 @@ fn emit_state_update(asm: &mut ModelAsm, l: &StateWramLayout, scales_addr: u16, 
     asm.i(Instr::Ret { cond: None });
 }
 
-/// `state_out_mv`: with a state-table bank mapped and `ROWCNT`/`WPTR` preset
-/// by the caller, accumulate the ternary out-projection over the i32 state
-/// into SACC via the persistent OPTR. The weight table rows are
-/// `state_slots` i8 entries padded to `pad` extra bytes (power-of-two
-/// stride), so the caller can walk multiple banks.
-/// `ACC4 += (HL..HL+4)` (or `-=` when `sub`) over the carried i24 state slot,
-/// advancing the `HL` state cursor by 4. The accumulator lives in HRAM, so each
-/// byte is `ldh a,(acc); add/adc a,(hl); ldh (acc),a; inc hl` — the state byte
-/// is folded straight into the ALU op via `(hl)` (no temp register) and the
-/// accumulator load/store use the 3-cycle `LDH` form. Byte 0 uses `add`/`sub`,
-/// bytes 1..4 chain the carry with `adc`/`sbc`. Integer result is identical to
-/// the WRAM/absolute version; only the addressing is cheaper.
-fn emit_acc4_state_pm(asm: &mut ModelAsm, sub: bool) {
-    for k in 0..4u8 {
-        asm.i(Instr::LdAFromHighDirect {
-            offset: HighDirectOffset::new(ACC4_HI + k),
-        });
-        let src = AluSrc8::HlIndirect;
-        match (sub, k) {
-            (false, 0) => asm.i(Instr::AddA { src }),
-            (false, _) => asm.i(Instr::AdcA { src }),
-            (true, 0) => asm.i(Instr::SubA { src }),
-            (true, _) => asm.i(Instr::SbcA { src }),
+/// Encode one generated row of the ternary `state_out` projection over the
+/// WRAM i32 state vector (`l.state + 4*j` for `j in 0..state_slots`), keeping
+/// the 4-byte little-endian accumulator in `C, B, E, D` (LSB to MSB) and
+/// writing the i32 result directly to `sacc_base + 4*row`.
+///
+/// Each `+1` weight costs 4 M-cycles/byte (16M/slot), each `-1` weight costs
+/// 6 M-cycles/byte (24M/slot, with the trailing `inc hl` elided when the next
+/// nonzero column reloads `HL` or ends the row), and zero runs jump straight
+/// to the next nonzero slot via `ld hl, imm16` (3M). `SP` is never touched.
+fn encode_state_out_row(
+    layer: &crate::model_ref::TernaryLayer,
+    row: usize,
+    state_base: u16,
+    sacc_base: u16,
+) -> Result<Vec<u8>, ModelRomError> {
+    const ACC_REGS: [Reg8; 4] = [Reg8::C, Reg8::B, Reg8::E, Reg8::D];
+    let mut bytes = Vec::new();
+    let mut push = |instr: Instr| -> Result<(), ModelRomError> {
+        bytes.extend_from_slice(&encode_instr(&instr)?);
+        Ok(())
+    };
+
+    let weights = layer.row(row);
+    let nonzeros: Vec<(usize, i8)> = weights
+        .iter()
+        .enumerate()
+        .filter_map(|(j, &w)| (w != 0).then_some((j, w)))
+        .collect();
+    let dst = sacc_base + 4 * row as u16;
+
+    if nonzeros.is_empty() {
+        push(Instr::Ld16Imm {
+            dst: Reg16Data::HL,
+            imm: dst,
+        })?;
+        push(Instr::XorA {
+            src: AluSrc8::Reg(Reg8::A),
+        })?;
+        for k in 0..4usize {
+            if k < 3 {
+                push(Instr::LdReg16AddrFromA {
+                    dst: Reg16Addr::Hli,
+                })?;
+            } else {
+                push(Instr::Ld8HlFromReg { src: Reg8::A })?;
+            }
         }
-        asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(ACC4_HI + k),
-        });
-        asm.i(Instr::Inc16 { dst: Reg16Data::HL });
+        return Ok(bytes);
     }
+
+    let first_is_pos = nonzeros[0].1 == 1;
+    if !first_is_pos {
+        push(Instr::Ld16Imm {
+            dst: Reg16Data::BC,
+            imm: 0,
+        })?;
+        push(Instr::Ld16Imm {
+            dst: Reg16Data::DE,
+            imm: 0,
+        })?;
+    }
+
+    let mut prev_j: Option<usize> = None;
+    for (idx, &(j, w)) in nonzeros.iter().enumerate() {
+        let next_adjacent = nonzeros.get(idx + 1).is_some_and(|&(nj, _)| nj == j + 1);
+        if prev_j != Some(j.wrapping_sub(1)) {
+            push(Instr::Ld16Imm {
+                dst: Reg16Data::HL,
+                imm: state_base + 4 * j as u16,
+            })?;
+        }
+        if idx == 0 && first_is_pos {
+            // Seed C,B,E,D directly from the first +1 state slot (saves zeroing + 4 ALU ops).
+            for (k, &r) in ACC_REGS.iter().enumerate() {
+                if k < 3 || next_adjacent {
+                    push(Instr::LdAFromReg16Addr {
+                        src: Reg16Addr::Hli,
+                    })?;
+                } else {
+                    push(Instr::Ld8RegFromHl { dst: Reg8::A })?;
+                }
+                push(Instr::Ld8Reg {
+                    dst: r,
+                    src: Reg8::A,
+                })?;
+            }
+        } else if w == 1 {
+            for (k, &r) in ACC_REGS.iter().enumerate() {
+                if k < 3 || next_adjacent {
+                    push(Instr::LdAFromReg16Addr {
+                        src: Reg16Addr::Hli,
+                    })?;
+                } else {
+                    push(Instr::Ld8RegFromHl { dst: Reg8::A })?;
+                }
+                push(if k == 0 {
+                    Instr::AddA {
+                        src: AluSrc8::Reg(r),
+                    }
+                } else {
+                    Instr::AdcA {
+                        src: AluSrc8::Reg(r),
+                    }
+                })?;
+                push(Instr::Ld8Reg {
+                    dst: r,
+                    src: Reg8::A,
+                })?;
+            }
+        } else {
+            for (k, &r) in ACC_REGS.iter().enumerate() {
+                push(Instr::Ld8Reg {
+                    dst: Reg8::A,
+                    src: r,
+                })?;
+                push(if k == 0 {
+                    Instr::SubA {
+                        src: AluSrc8::HlIndirect,
+                    }
+                } else {
+                    Instr::SbcA {
+                        src: AluSrc8::HlIndirect,
+                    }
+                })?;
+                push(Instr::Ld8Reg {
+                    dst: r,
+                    src: Reg8::A,
+                })?;
+                if k < 3 || next_adjacent {
+                    // 16-bit INC HL preserves the carry flag across bytes.
+                    push(Instr::Inc16 { dst: Reg16Data::HL })?;
+                }
+            }
+        }
+        prev_j = Some(j);
+    }
+
+    // Store C,B,E,D (LE i32) into l.sacc + 4*row.
+    push(Instr::Ld16Imm {
+        dst: Reg16Data::HL,
+        imm: dst,
+    })?;
+    for (k, &r) in ACC_REGS.iter().enumerate() {
+        push(Instr::Ld8Reg {
+            dst: Reg8::A,
+            src: r,
+        })?;
+        if k < 3 {
+            push(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            })?;
+        } else {
+            push(Instr::Ld8HlFromReg { src: Reg8::A })?;
+        }
+    }
+    Ok(bytes)
 }
 
-/// `state_out_mv`: with a state-table bank mapped and `ROWCNT`/`WPTR` preset
-/// (see the caller), dots each ternary out-projection row with the carried i24
-/// state into `ACC4`, storing the i32 result through the persistent `OPTR`.
-///
-/// Register-resident hot loop: `HL` walks the WRAM state slots (so the state
-/// byte feeds the accumulate directly as `add a,(hl)` — no temp register), `DE`
-/// walks the row's weight bytes in the mapped ROM window, and the 4-byte
-/// accumulator lives in HRAM for 3-cycle `LDH` access. This replaces the
-/// original interpreter that reloaded and rewrote *both* pointers from scratch
-/// memory every column and copied each state slot into `ST_H` before adding.
-/// The integer result is byte-for-byte identical (same ordered ternary add/sub;
-/// encoding `1 => +1`, other-nonzero `=> -1`, `0 => skip`), only far cheaper.
-fn emit_state_out_matvec(asm: &mut ModelAsm, l: &StateWramLayout, pad: u8) {
-    asm.label("state_out_mv");
-    // DE := (WPTR) weight cursor, once per bank; caller preset WPTR := CHUNK_ENTRY.
-    a_from(asm, WPTR);
-    ld_rr(asm, Reg8::E, Reg8::A);
-    a_from(asm, WPTR + 1);
-    ld_rr(asm, Reg8::D, Reg8::A);
-    asm.label("smv_row");
-    // ACC4 := 0 (HRAM).
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    for k in 0..4u8 {
-        asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(ACC4_HI + k),
-        });
+/// Greedily pack generated `state_out` rows into callable switchable-bank code
+/// chunks (`<= BANK_BYTES` each, entered at [`CHUNK_ENTRY`] and terminated by
+/// `RET`). Never touches `SP`.
+fn build_state_out_chunks(
+    layer: &crate::model_ref::TernaryLayer,
+    state_base: u16,
+    sacc_base: u16,
+) -> Result<Vec<Vec<u8>>, ModelRomError> {
+    let ret = encode_instr(&Instr::Ret { cond: None })?;
+    let mut chunks = Vec::new();
+    let mut current = Vec::new();
+    for row in 0..layer.rows() {
+        let row_bytes = encode_state_out_row(layer, row, state_base, sacc_base)?;
+        if row_bytes.len() + ret.len() > BANK_BYTES {
+            return Err(ModelRomError::RowTooLargeForBank {
+                row_bytes: row_bytes.len(),
+            });
+        }
+        if !current.is_empty() && current.len() + row_bytes.len() + ret.len() > BANK_BYTES {
+            current.extend_from_slice(&ret);
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.extend_from_slice(&row_bytes);
     }
-    ld16(asm, Reg16Data::HL, l.state); // state cursor
-    ld_r_imm(asm, Reg8::C, l.topology.state_slots as u8);
-    asm.label("smv_col");
-    asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE }); // w = *DE
-    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    asm.jr(Some(Cond::Z), "smv_skip");
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(1),
-    });
-    asm.jr(Some(Cond::NZ), "smv_sub");
-    emit_acc4_state_pm(asm, false); // w == +1
-    asm.jr(None, "smv_next");
-    asm.label("smv_sub");
-    emit_acc4_state_pm(asm, true); // w == -1
-    asm.jr(None, "smv_next");
-    asm.label("smv_skip");
-    for _ in 0..4 {
-        asm.i(Instr::Inc16 { dst: Reg16Data::HL });
-    }
-    asm.label("smv_next");
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::C),
-    });
-    asm.jr(Some(Cond::NZ), "smv_col");
-    // Row epilogue: store ACC4 (HRAM) -> (OPTR), advancing OPTR. HL (state
-    // cursor) is free to clobber (reset next row); DE (weight cursor) untouched.
-    a_from(asm, OPTR);
-    ld_rr(asm, Reg8::L, Reg8::A);
-    a_from(asm, OPTR + 1);
-    ld_rr(asm, Reg8::H, Reg8::A);
-    for k in 0..4u8 {
-        asm.i(Instr::LdAFromHighDirect {
-            offset: HighDirectOffset::new(ACC4_HI + k),
-        });
-        asm.i(Instr::LdReg16AddrFromA {
-            dst: Reg16Addr::Hli,
-        });
-    }
-    ld_rr(asm, Reg8::A, Reg8::L);
-    a_to(asm, OPTR);
-    ld_rr(asm, Reg8::A, Reg8::H);
-    a_to(asm, OPTR + 1);
-    // Skip inter-row padding in the weight stream (advance DE weight cursor).
-    if pad > 0 {
-        ld_rr(asm, Reg8::A, Reg8::E);
-        asm.i(Instr::AddA {
-            src: AluSrc8::Imm(pad),
-        });
-        ld_rr(asm, Reg8::E, Reg8::A);
-        ld_rr(asm, Reg8::A, Reg8::D);
-        asm.i(Instr::AdcA {
-            src: AluSrc8::Imm(0),
-        });
-        ld_rr(asm, Reg8::D, Reg8::A);
-    }
-    a_from(asm, ROWCNT);
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::A),
-    });
-    a_to(asm, ROWCNT);
-    asm.jp(Some(Cond::NZ), "smv_row");
-    asm.i(Instr::Ret { cond: None });
+    current.extend_from_slice(&ret);
+    chunks.push(current);
+    Ok(chunks)
 }
 
 /// `state_out_ep`: per output row, `p = sign(acc2) * min(127,
@@ -1861,45 +1931,73 @@ fn emit_resid_add24(asm: &mut ModelAsm) {
 
 /// `udiv254w`: DIV_NUM (u32) / 254 -> B:DE (u24 quotient), the wide twin of
 /// `udiv254` for the v2 clamp-free i24 down-delta carrier. The caller must
-/// guarantee DIV_NUM < 254 * 2^23 so the quotient fits a signed i24 — the
-/// lowering's structural per-row delta bound (`DownDeltaEscapesI24`) proves
-/// exactly this for every reachable numerator, so no clamp is emitted.
+/// guarantee DIV_NUM < 254 * 2^23 (in fact exact for all DIV_NUM < 254 * 2^24,
+/// i.e. high byte < 254) — the lowering's structural per-row delta bound
+/// (`DownDeltaEscapesI24`) proves this for every reachable numerator.
+///
+/// Exact byte-serial base-256 reduction using `256*r + b = 254*r + (b + r + r)`:
+/// with `r <= 253` and `b <= 255`, each `A += r` carry shifts 256 -> `q += 1`
+/// and `A += 2` (since `(A + r) - 256 <= 252`, adding 2 never carries), and a
+/// final `cp 254` reduces `{254, 255}` to `{0, 1}` with `q += 1`. Runs in
+/// ~66 M-cycles and ~80 bytes of ROM0 with zero tables and preserves `SP`,
+/// mapped ROM bank, and `SIGN`.
 fn emit_udiv254w(asm: &mut ModelAsm) {
     asm.label("udiv254w");
-    // DIV_T1 = 254 << 23 = 0x7F000000
-    zero_mem(asm, DIV_T1, 4);
-    ld_r_imm(asm, Reg8::A, 0x7F);
-    a_to(asm, DIV_T1 + 3);
-    // Quotient accumulates in C:DE during the loop (the mem_* helpers
-    // clobber A/B/H/L but preserve C/D/E), then moves to B:DE for the
-    // shared delta-apply tail.
-    ld_r_imm(asm, Reg8::C, 0);
-    ld16(asm, Reg16Data::DE, 0);
-    for iter in 0..24u16 {
-        let no = format!("ud254w_no_{iter}");
-        let rot = format!("ud254w_rot_{iter}");
-        mem_sub_into(asm, DIV_T2, DIV_NUM, DIV_T1, 4);
-        asm.jr(Some(Cond::C), &no);
-        mem_copy(asm, DIV_NUM, DIV_T2, 4);
-        asm.i(Instr::Scf);
-        asm.jr(None, &rot);
-        asm.label(&no);
-        asm.i(Instr::OrA {
-            src: AluSrc8::Reg(Reg8::A),
+    ld16(asm, Reg16Data::HL, DIV_NUM + 3);
+    asm.i(Instr::LdAFromReg16Addr {
+        src: Reg16Addr::Hld,
+    });
+    ld_rr(asm, Reg8::C, Reg8::A); // C = initial remainder r = b3 (< 254)
+
+    for (step, dst) in [(2u8, Reg8::B), (1, Reg8::D), (0, Reg8::E)] {
+        let s1 = format!("ud254w_s{step}_1");
+        let s2 = format!("ud254w_s{step}_2");
+        let s3 = format!("ud254w_s{step}_3");
+        if step > 0 {
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hld,
+            });
+        } else {
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+        }
+        ld_rr(asm, dst, Reg8::C);
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::C),
         });
-        asm.label(&rot);
-        asm.i(Instr::Rl {
-            target: CbTarget::Reg(Reg8::E),
+        asm.jr(Some(Cond::NC), &s1);
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(dst),
         });
-        asm.i(Instr::Rl {
-            target: CbTarget::Reg(Reg8::D),
+        asm.i(Instr::AddA {
+            src: AluSrc8::Imm(2),
         });
-        asm.i(Instr::Rl {
-            target: CbTarget::Reg(Reg8::C),
+        asm.label(&s1);
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::C),
         });
-        mem_shr1(asm, DIV_T1, 4);
+        asm.jr(Some(Cond::NC), &s2);
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(dst),
+        });
+        asm.i(Instr::AddA {
+            src: AluSrc8::Imm(2),
+        });
+        asm.label(&s2);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(254),
+        });
+        asm.jr(Some(Cond::C), &s3);
+        asm.i(Instr::SubA {
+            src: AluSrc8::Imm(254),
+        });
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(dst),
+        });
+        asm.label(&s3);
+        if step > 0 {
+            ld_rr(asm, Reg8::C, Reg8::A);
+        }
     }
-    ld_rr(asm, Reg8::B, Reg8::C);
     asm.i(Instr::Ret { cond: None });
 }
 
@@ -2979,6 +3077,7 @@ fn emit_emb_copy24(
     emb_bank0: u16,
     stride: usize,
     wide: bool,
+    precompute_state_in: bool,
 ) {
     let rows_per_bank = BANK_BYTES / stride;
     debug_assert!(rows_per_bank.is_power_of_two());
@@ -3051,6 +3150,25 @@ fn emit_emb_copy24(
         src: AluSrc8::Reg(Reg8::C),
     });
     asm.jr(Some(Cond::NZ), "ec24_copy");
+    if precompute_state_in {
+        // HL already points to record + 3*d_model, where the precomputed i16
+        // state_in accumulators (2 * state_slots bytes) are packed inside the
+        // existing power-of-two embedding stride. Copy them straight to l.acc.
+        ld16(asm, Reg16Data::DE, l.acc);
+        ld16(asm, Reg16Data::BC, (2 * l.topology.state_slots) as u16);
+        asm.label("ec24_copy_acc");
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+        asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+        asm.i(Instr::Dec16 { dst: Reg16Data::BC });
+        ld_rr(asm, Reg8::A, Reg8::B);
+        asm.i(Instr::OrA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        asm.jr(Some(Cond::NZ), "ec24_copy_acc");
+    }
     asm.i(Instr::Ret { cond: None });
 }
 
@@ -3556,243 +3674,657 @@ fn emit_head_group_paged(
     asm.i(Instr::Ret { cond: None });
 }
 
-/// Build the three 256-byte product-LUT pages for the lane at [`LANE`]. The
-/// emitted arithmetic is intentionally the same as the legacy paged head:
-/// low/high i16 product bytes plus an i24 sign-extension byte, indexed by the
-/// raw i8 head weight. `lbl` supplies routine-local symbolic labels.
-fn emit_head_lane_product_lut(
-    asm: &mut ModelAsm,
-    l: &StateWramLayout,
-    lbl: &impl Fn(&str) -> String,
-) {
-    let act_hi = (l.act >> 8) as u8;
-    // q = ACT[lane] - 128
-    a_from(asm, LANE);
-    ld_rr(asm, Reg8::L, Reg8::A);
-    ld_r_imm(asm, Reg8::H, act_hi);
-    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
-    asm.i(Instr::SubA {
-        src: AluSrc8::Imm(128),
-    });
-    a_to(asm, SIGN);
-    ld_rr(asm, Reg8::C, Reg8::A);
-    ld_r_imm(asm, Reg8::B, 0);
-    asm.i(Instr::Bit {
-        bit: BitIndex::new(7).expect("bit 7"),
-        target: CbTarget::Reg(Reg8::A),
-    });
-    asm.jr(Some(Cond::Z), &lbl("qpos"));
-    ld_r_imm(asm, Reg8::B, 0xFF);
-    asm.label(&lbl("qpos"));
+/// Canonical reflected Gray order `G_b(n)` shared by the ROM weight packer and
+/// the SRAM LUT generator.
+///
+/// `G_b(0) = [()]`. To form `G_b(n)`, visit `v = 0..b`, traverse `G_b(n-1)` in
+/// forward order for even `v` or reverse order for odd `v`, and append `v` as
+/// the last coordinate. Coordinate 0 corresponds to the first physical
+/// activation in the group; every consecutive pair differs in exactly one
+/// coordinate by `+/-1`, and entry 0 is all zeros.
+pub(crate) fn gray_order(base: u8, n: usize) -> Vec<Vec<u8>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let prev = gray_order(base, n - 1);
+    let mut out = Vec::with_capacity(prev.len() * usize::from(base));
+    for v in 0..base {
+        if v % 2 == 0 {
+            for t in &prev {
+                let mut next = t.clone();
+                next.push(v);
+                out.push(next);
+            }
+        } else {
+            for t in prev.iter().rev() {
+                let mut next = t.clone();
+                next.push(v);
+                out.push(next);
+            }
+        }
+    }
+    out
+}
 
-    // Ascending half: entries 0..=127.
-    ld16(asm, Reg16Data::DE, 0);
-    ld16(asm, Reg16Data::HL, l.lut_lo_page);
-    asm.label(&lbl("asc"));
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-    asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::H),
+/// Build the 256-entry `rank_4([d0, d1, d2, d3])` lookup table indexed by
+/// `d0 | (d1 << 2) | (d2 << 4) | (d3 << 6)` from [`gray_order`].
+fn gray_rank_base4_lut() -> [u8; 256] {
+    let gray = gray_order(4, 4);
+    debug_assert_eq!(gray.len(), 256);
+    let mut rank4 = [0u8; 256];
+    for (rank, tuple) in gray.iter().enumerate() {
+        let key = usize::from(tuple[0])
+            | (usize::from(tuple[1]) << 2)
+            | (usize::from(tuple[2]) << 4)
+            | (usize::from(tuple[3]) << 6);
+        rank4[key] = rank as u8;
+    }
+    rank4
+}
+
+/// T-MAC 4x2-bit Gray-order plane head plan (present only when
+/// [`PagedHeadStorage::SramFull`] is selected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TmacHeadPlan {
+    /// Four-lane groups processed per tile (`8` for `V <= 1280`, `2` for
+    /// `1280 < V <= 2304`).
+    pub(crate) groups_per_tile: usize,
+    /// Lanes covered per tile (`4 * groups_per_tile`).
+    pub(crate) lanes_per_tile: usize,
+    /// Number of tiles covering `d_model` (`ceil(d_model / lanes_per_tile)`).
+    pub(crate) n_tiles: usize,
+    /// Packed output rows stored per ROM bank (`BANK_BYTES / (4 * groups_per_tile)`).
+    pub(crate) ids_per_bank: usize,
+    /// ROM weight banks per tile (`ceil(vocab / ids_per_bank)`).
+    pub(crate) banks_per_tile: usize,
+    /// High byte of the first SRAM LUT page (`0xB0` for 8 groups, `0xBC` for 2).
+    pub(crate) lut_page0: u8,
+    /// Switchable ROM bank holding the unrolled Gray-order LUT builder.
+    pub(crate) lut_bank: usize,
+}
+
+impl TmacHeadPlan {
+    fn weight_bank_count(self) -> usize {
+        self.n_tiles * self.banks_per_tile
+    }
+}
+
+/// Build the self-contained switchable ROM bank holding the unrolled
+/// Gray-order SRAM LUT builder for [`PagedHeadStorage::SramFull`].
+///
+/// Entered at [`CHUNK_ENTRY`] with `A = tile_lane_base`. Builds
+/// `groups_per_tile` 512-byte LUTs at pages `lut_page0..lut_page0 + 2*G`
+/// (for group `j`, low byte at `(lut_page0 + 2*j) << 8 | rank`, high byte at
+/// `(lut_page0 + 2*j + 1) << 8 | rank`), reading only WRAM `l_act` and HRAM
+/// `$FF90..$FFAC`, then `ret`.
+fn build_tmac_lut_bank(
+    d_model: usize,
+    l_act: u16,
+    groups_per_tile: usize,
+    lut_page0: u8,
+) -> Result<Vec<u8>, ModelRomError> {
+    debug_assert_eq!(l_act & 0xFF, 0, "activation buffer page-aligned");
+    let act_hi = (l_act >> 8) as u8;
+    let needs_bounds_check = !d_model.is_multiple_of(4 * groups_per_tile);
+    let mut asm = ModelAsm::new(CHUNK_ENTRY);
+
+    asm.label("tmac_build_tile");
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_LANE),
     });
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::H),
+    ld_r_imm(&mut asm, Reg8::A, lut_page0);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_PAGE),
     });
-    asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::L),
+    ld_r_imm(&mut asm, Reg8::A, groups_per_tile as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_LO),
     });
-    ld_rr(asm, Reg8::A, Reg8::E);
+
+    asm.label("tmac_bt_loop");
+    // Load 4 signed activations q_i = act[lane + i] - 128 (or 0 past d_model)
+    // into HRAM $FF90..$FF9F as (q_i: i16 LE, -q_i: i16 LE).
+    for i in 0..4u8 {
+        let off_pos = HRAM_TMAC_Q + 4 * i;
+        let off_neg = off_pos + 2;
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_LANE),
+        });
+        if i > 0 {
+            asm.i(Instr::AddA {
+                src: AluSrc8::Imm(i),
+            });
+        }
+        let load_zero = asm.fresh("tlut_z");
+        let have_q = asm.fresh("tlut_q");
+        if needs_bounds_check {
+            asm.i(Instr::CpA {
+                src: AluSrc8::Imm(d_model as u8),
+            });
+            asm.jr(Some(Cond::NC), &load_zero);
+        }
+        ld_rr(&mut asm, Reg8::L, Reg8::A);
+        ld_r_imm(&mut asm, Reg8::H, act_hi);
+        asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+        asm.i(Instr::SubA {
+            src: AluSrc8::Imm(128),
+        });
+        if needs_bounds_check {
+            asm.jr(None, &have_q);
+            asm.label(&load_zero);
+            asm.i(Instr::XorA {
+                src: AluSrc8::Reg(Reg8::A),
+            });
+            asm.label(&have_q);
+        }
+        // Store +q_i (sign-extended i16 LE).
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_pos),
+        });
+        ld_rr(&mut asm, Reg8::B, Reg8::A);
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::A),
+        });
+        asm.i(Instr::SbcA {
+            src: AluSrc8::Reg(Reg8::A),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_pos + 1),
+        });
+        // Store -q_i (exact 16-bit two's-complement negation of sx16(q_i)).
+        ld_rr(&mut asm, Reg8::C, Reg8::A);
+        asm.i(Instr::XorA {
+            src: AluSrc8::Reg(Reg8::A),
+        });
+        asm.i(Instr::SubA {
+            src: AluSrc8::Reg(Reg8::B),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_neg),
+        });
+        ld_r_imm(&mut asm, Reg8::A, 0);
+        asm.i(Instr::SbcA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_neg + 1),
+        });
+    }
+
+    // Advance group lane cursor by 4.
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_LANE),
+    });
     asm.i(Instr::AddA {
-        src: AluSrc8::Reg(Reg8::C),
+        src: AluSrc8::Imm(4),
     });
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AdcA {
-        src: AluSrc8::Reg(Reg8::B),
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_LANE),
     });
-    ld_rr(asm, Reg8::D, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::L);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(0x80),
-    });
-    asm.jr(Some(Cond::NZ), &lbl("asc"));
 
-    // Descending half: entries 255 down to 128.
-    ld16(asm, Reg16Data::DE, 0);
-    ld_r_imm(asm, Reg8::L, 0xFF);
-    asm.label(&lbl("desc"));
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.i(Instr::SubA {
-        src: AluSrc8::Reg(Reg8::C),
+    // H = current SRAM low page; advance page cursor by 2.
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_PAGE),
     });
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::SbcA {
-        src: AluSrc8::Reg(Reg8::B),
+    ld_rr(&mut asm, Reg8::H, Reg8::A);
+    asm.i(Instr::AddA {
+        src: AluSrc8::Imm(2),
     });
-    ld_rr(asm, Reg8::D, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_PAGE),
+    });
+
+    asm.call("tmac_build_group");
+
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_LO),
+    });
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_LO),
+    });
+    asm.jp(Some(Cond::NZ), "tmac_bt_loop");
+    asm.i(Instr::Ret { cond: None });
+
+    // Unrolled 256-entry Gray-order table builder: H = low page, D = H + 1 =
+    // high page, BC = running i16 sum. Each entry differs from the previous by
+    // +/-1 in exactly one of the 4 activation lanes.
+    asm.label("tmac_build_group");
+    ld16(&mut asm, Reg16Data::BC, 0);
+    ld_r_imm(&mut asm, Reg8::L, 0);
+    ld_rr(&mut asm, Reg8::D, Reg8::H);
     asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::H),
+        dst: IncDec8Target::Reg(Reg8::D),
     });
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::H),
-    });
-    ld_rr(asm, Reg8::A, Reg8::L);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(0x80),
-    });
-    asm.jr(Some(Cond::Z), &lbl("desc_done"));
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::L),
-    });
-    asm.jr(None, &lbl("desc"));
-    asm.label(&lbl("desc_done"));
-
-    // Sign-extension page for the i16 product -> i24 accumulation.
-    a_from(asm, SIGN);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    ld_rr(asm, Reg8::A, Reg8::B);
-    asm.jr(Some(Cond::Z), &lbl("sx"));
-    asm.i(Instr::Cpl);
-    asm.label(&lbl("sx"));
-    ld_rr(asm, Reg8::C, Reg8::A);
-    ld16(asm, Reg16Data::HL, l.lut_lo_page + 0x200);
+    ld_r_imm(&mut asm, Reg8::E, 0);
     asm.i(Instr::XorA {
         src: AluSrc8::Reg(Reg8::A),
     });
     asm.i(Instr::LdReg16AddrFromA {
         dst: Reg16Addr::Hli,
     });
-    asm.label(&lbl("fillp"));
+    asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::E),
+    });
+
+    let gray = gray_order(4, 4);
+    for k in 1..256usize {
+        let mut changed = None;
+        for (coord, (&cur, &prev)) in gray[k].iter().zip(gray[k - 1].iter()).enumerate() {
+            let diff = cur as i8 - prev as i8;
+            if diff != 0 {
+                debug_assert!(
+                    changed.is_none(),
+                    "Gray step changes exactly one coordinate"
+                );
+                debug_assert!(diff == 1 || diff == -1, "Gray step changes by +/-1");
+                changed = Some((coord as u8, diff));
+            }
+        }
+        let (coord, diff) = changed.expect("Gray step changes one coordinate");
+        let off_lo = HRAM_TMAC_Q + 4 * coord + if diff < 0 { 2 } else { 0 };
+        let off_hi = off_lo + 1;
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(off_lo),
+        });
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        ld_rr(&mut asm, Reg8::C, Reg8::A);
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(off_hi),
+        });
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Reg(Reg8::B),
+        });
+        ld_rr(&mut asm, Reg8::B, Reg8::A);
+        asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+        if k < 255 {
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::E),
+            });
+        }
+    }
+    asm.i(Instr::Ret { cond: None });
+
+    let (bytes, _labels) = asm.finish()?;
+    if bytes.len() > BANK_BYTES {
+        return Err(ModelRomError::ParamsBankOverflow { bytes: bytes.len() });
+    }
+    Ok(bytes)
+}
+
+/// `tmac_init_logits`: compute the common base-4 offset `C_off = -128 * sum(q)`
+/// (exact signed i24, where `q_j = ACT[j] - 128`) and initialize all `vocab`
+/// 3-byte LE logits in SRAM at [`SRAM_FULL_LOGITS_BASE`] to `C_off`.
+///
+/// Overwrites every full-logit SRAM byte explicitly (satisfying the poisoned-
+/// SRAM contract) while eliminating a separate offset-subtraction pass.
+fn emit_tmac_init_logits(asm: &mut ModelAsm, l: &StateWramLayout) {
+    let t = &l.topology;
+    asm.label("tmac_init_logits");
+    // 1. S = sum_{j=0}^{d_model-1} (ACT[j] - 128) in signed i16 DE.
+    ld16(asm, Reg16Data::HL, l.act);
+    ld16(asm, Reg16Data::DE, 0);
+    ld_r_imm(asm, Reg8::B, t.d_model as u8);
+    asm.label("tmac_sum_q");
+    asm.i(Instr::LdAFromReg16Addr {
+        src: Reg16Addr::Hli,
+    });
+    asm.i(Instr::SubA {
+        src: AluSrc8::Imm(128),
+    });
+    ld_rr(asm, Reg8::C, Reg8::A);
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(Reg8::E),
+    });
+    ld_rr(asm, Reg8::E, Reg8::A);
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::AdcA {
+        src: AluSrc8::Imm(0),
+    });
+    asm.i(Instr::Bit {
+        bit: BitIndex::new(7).expect("bit 7"),
+        target: CbTarget::Reg(Reg8::C),
+    });
+    asm.jr(Some(Cond::Z), "tmac_sum_q_pos");
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.label("tmac_sum_q_pos");
+    ld_rr(asm, Reg8::D, Reg8::A);
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::B),
+    });
+    asm.jr(Some(Cond::NZ), "tmac_sum_q");
+
+    // 2. DE = -S (fits signed i16: |S| <= 255*127 = 32,385 < 32,767).
+    asm.i(Instr::XorA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.i(Instr::SubA {
+        src: AluSrc8::Reg(Reg8::E),
+    });
+    ld_rr(asm, Reg8::E, Reg8::A);
+    ld_r_imm(asm, Reg8::A, 0);
+    asm.i(Instr::SbcA {
+        src: AluSrc8::Reg(Reg8::D),
+    });
+    ld_rr(asm, Reg8::D, Reg8::A);
+
+    // 3. C_off = sx24(-S) << 7 = (sx24(-S) << 8) >> 1.
+    //    Store LE bytes (H0, H1, H2) in HRAM.
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.i(Instr::SbcA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    ld_rr(asm, Reg8::B, Reg8::A);
+    asm.i(Instr::Sra {
+        target: CbTarget::Reg(Reg8::B),
+    });
+    asm.i(Instr::Rr {
+        target: CbTarget::Reg(Reg8::D),
+    });
+    asm.i(Instr::Rr {
+        target: CbTarget::Reg(Reg8::E),
+    });
+    // `ld a, 0` preserves carry from `rr e`; `rra` places bit 0 of old E into bit 7.
+    ld_r_imm(asm, Reg8::A, 0);
+    asm.i(Instr::Rra);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_H0),
+    });
+    ld_rr(asm, Reg8::A, Reg8::E);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_H1),
+    });
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_H2),
+    });
+
+    // 4. Fill all `vocab` 3-byte LE logits in SRAM with (H0, H1, H2).
+    ld16(asm, Reg16Data::HL, SRAM_FULL_LOGITS_BASE);
+    ld16(asm, Reg16Data::BC, t.vocab as u16);
+    asm.label("tmac_fill_logits");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_H0),
+    });
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_H1),
+    });
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_H2),
+    });
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    asm.i(Instr::Dec16 { dst: Reg16Data::BC });
     ld_rr(asm, Reg8::A, Reg8::B);
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::C),
     });
-    ld_rr(asm, Reg8::A, Reg8::L);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(0x80),
+    asm.jr(Some(Cond::NZ), "tmac_fill_logits");
+    asm.i(Instr::Ret { cond: None });
+}
+
+/// `tmac_head_bank`: with a packed T-MAC head weight bank mapped at
+/// [`CHUNK_ENTRY`], the current tile's SRAM LUTs resident at `tmac.lut_page0`,
+/// `HRAM_TMAC_OUT_{LO,HI}` pointing to the first SRAM logit for this bank, and
+/// `HRAM_TMAC_ROW_{LO,HI}` holding the DJNZ-encoded row count `(rows, (rows-1)>>8)`,
+/// accumulate all 4 bit-planes (`p = 3, 2, 1, 0`) via Horner recombination into
+/// the 3-byte LE SRAM logits. Advances `HRAM_TMAC_OUT` by `3 * rows`.
+fn emit_tmac_head_bank(asm: &mut ModelAsm, tmac: TmacHeadPlan) {
+    let emit_plane_dot = |asm: &mut ModelAsm| {
+        // Group 0: seed signed i16 BC directly from SRAM pages (lut_page0, lut_page0+1).
+        ld_r_imm(asm, Reg8::D, tmac.lut_page0);
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        ld_rr(asm, Reg8::E, Reg8::A);
+        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+        ld_rr(asm, Reg8::C, Reg8::A);
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(Reg8::D),
+        });
+        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+        ld_rr(asm, Reg8::B, Reg8::A);
+        // Groups 1..groups_per_tile: accumulate into BC (13 M-cycles per 4 lanes).
+        for _ in 1..tmac.groups_per_tile {
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::D),
+            });
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            ld_rr(asm, Reg8::E, Reg8::A);
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+            ld_rr(asm, Reg8::C, Reg8::A);
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::D),
+            });
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+        }
+    };
+
+    asm.label("tmac_head_bank");
+    ld16(asm, Reg16Data::HL, CHUNK_ENTRY);
+    asm.label("tmac_hb_row");
+
+    // --- Plane 3 (MSB): H2:H1:H0 := sx24(s_3) << 2 ---
+    emit_plane_dot(asm);
+    ld_rr(asm, Reg8::A, Reg8::B);
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(Reg8::A),
     });
-    asm.jr(Some(Cond::NZ), &lbl("fillp"));
-    asm.label(&lbl("filln"));
+    asm.i(Instr::SbcA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    for _ in 0..2 {
+        asm.i(Instr::Sla {
+            target: CbTarget::Reg(Reg8::C),
+        });
+        asm.i(Instr::Rl {
+            target: CbTarget::Reg(Reg8::B),
+        });
+        asm.i(Instr::Rla);
+    }
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_H2),
+    });
     ld_rr(asm, Reg8::A, Reg8::C);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_H0),
+    });
+    ld_rr(asm, Reg8::A, Reg8::B);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_H1),
+    });
+
+    // --- Planes 2 and 1: H2:H1:H0 := (H2:H1:H0 + sx24(s_p)) << 2 ---
+    for p in [2u8, 1u8] {
+        emit_plane_dot(asm);
+        let pos_lbl = format!("tmac_p{p}_pos");
+        ld_rr(asm, Reg8::D, Reg8::B); // preserve original sign bit
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_H0),
+        });
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        ld_rr(asm, Reg8::C, Reg8::A);
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_H1),
+        });
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Reg(Reg8::B),
+        });
+        ld_rr(asm, Reg8::B, Reg8::A);
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_H2),
+        });
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Imm(0),
+        });
+        asm.i(Instr::Bit {
+            bit: BitIndex::new(7).expect("bit 7"),
+            target: CbTarget::Reg(Reg8::D),
+        });
+        asm.jr(Some(Cond::Z), &pos_lbl);
+        asm.i(Instr::Dec8 {
+            dst: IncDec8Target::Reg(Reg8::A),
+        });
+        asm.label(&pos_lbl);
+        for _ in 0..2 {
+            asm.i(Instr::Sla {
+                target: CbTarget::Reg(Reg8::C),
+            });
+            asm.i(Instr::Rl {
+                target: CbTarget::Reg(Reg8::B),
+            });
+            asm.i(Instr::Rla);
+        }
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_H2),
+        });
+        ld_rr(asm, Reg8::A, Reg8::C);
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_H0),
+        });
+        ld_rr(asm, Reg8::A, Reg8::B);
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_H1),
+        });
+    }
+
+    // --- Plane 0 (LSB): D:B:C := H2:H1:H0 + sx24(s_0), then SRAM[OUT] += D:B:C ---
+    emit_plane_dot(asm);
+    ld_rr(asm, Reg8::D, Reg8::B);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_H0),
+    });
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(Reg8::C),
+    });
+    ld_rr(asm, Reg8::C, Reg8::A);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_H1),
+    });
+    asm.i(Instr::AdcA {
+        src: AluSrc8::Reg(Reg8::B),
+    });
+    ld_rr(asm, Reg8::B, Reg8::A);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_H2),
+    });
+    asm.i(Instr::AdcA {
+        src: AluSrc8::Imm(0),
+    });
+    asm.i(Instr::Bit {
+        bit: BitIndex::new(7).expect("bit 7"),
+        target: CbTarget::Reg(Reg8::D),
+    });
+    asm.jr(Some(Cond::Z), "tmac_p0_pos");
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.label("tmac_p0_pos");
+    ld_rr(asm, Reg8::D, Reg8::A);
+
+    // Add 24-bit D:B:C into SRAM logit at (OUT), advancing OUT by 3.
+    asm.i(Instr::Push {
+        src: Reg16Stack::HL,
+    });
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_OUT_LO),
+    });
+    ld_rr(asm, Reg8::L, Reg8::A);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_OUT_HI),
+    });
+    ld_rr(asm, Reg8::H, Reg8::A);
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(Reg8::C),
+    });
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    asm.i(Instr::AdcA {
+        src: AluSrc8::Reg(Reg8::B),
+    });
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    asm.i(Instr::AdcA {
+        src: AluSrc8::Reg(Reg8::D),
+    });
     asm.i(Instr::LdReg16AddrFromA {
         dst: Reg16Addr::Hli,
     });
     ld_rr(asm, Reg8::A, Reg8::L);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_OUT_LO),
+    });
+    ld_rr(asm, Reg8::A, Reg8::H);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_OUT_HI),
+    });
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::HL,
+    });
+
+    // 16-bit DJNZ row counter decrement.
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_LO),
+    });
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_LO),
+    });
+    asm.jp(Some(Cond::NZ), "tmac_hb_row");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_HI),
+    });
     asm.i(Instr::OrA {
         src: AluSrc8::Reg(Reg8::A),
     });
-    asm.jr(Some(Cond::NZ), &lbl("filln"));
-}
-
-/// Lossless full-head twin of [`emit_head_group_paged`]. For each lane, build
-/// the 768-byte q*weight LUT once, then visit every page-major head bank and
-/// accumulate into the corresponding full i24 logit slice in MBC5 SRAM. This
-/// is the loop interchange that removes `n_logit_pages - 1` redundant LUT
-/// constructions per lane while preserving the exact addition order for each
-/// logit (lanes still ascend).
-fn emit_head_group_paged_sram(
-    asm: &mut ModelAsm,
-    plan: &StateRomPlan,
-    g: usize,
-    lane_lo: usize,
-    lane_hi: usize,
-) {
-    let l = &plan.layout;
-    let t = &l.topology;
-    let lut_hi = (l.lut_lo_page >> 8) as u8;
-    let n_groups = plan.head_groups.len();
-    let lbl = |s: &str| format!("{s}_sram_{g}");
-    asm.label(&lbl("head_grp"));
-    ld_r_imm(asm, Reg8::A, lane_lo as u8);
-    a_to(asm, LANE);
-    asm.label(&lbl("lane"));
-    emit_head_lane_product_lut(asm, l, &lbl);
-
-    for page in 0..plan.n_logit_pages {
-        let base_id = page * crate::state_model_ref::LOGIT_PAGE_IDS;
-        let page_len = ((page + 1) * crate::state_model_ref::LOGIT_PAGE_IDS)
-            .min(t.vocab)
-            .saturating_sub(base_id);
-        let bank = plan.head_bank0 + page * n_groups + g;
-        set_bank(asm, bank as u16);
-
-        // DE := this lane's 256-byte weight page in the mapped head bank.
-        a_from(asm, LANE);
-        if lane_lo > 0 {
-            asm.i(Instr::SubA {
-                src: AluSrc8::Imm(lane_lo as u8),
-            });
-        }
-        asm.i(Instr::AddA {
-            src: AluSrc8::Imm((CHUNK_ENTRY >> 8) as u8),
-        });
-        ld_rr(asm, Reg8::D, Reg8::A);
-        ld_r_imm(asm, Reg8::E, 0);
-
-        // HL := full_logits + 3*global_page_base. Each iteration adds the
-        // lane product for local id E into one raw i24 SRAM logit.
-        let dst = SRAM_FULL_LOGITS_BASE + (3 * base_id) as u16;
-        ld16(asm, Reg16Data::HL, dst);
-        let acc = format!("{}_p{page}", lbl("acc"));
-        asm.label(&acc);
-        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
-        ld_rr(asm, Reg8::C, Reg8::A);
-        ld_r_imm(asm, Reg8::B, lut_hi);
-        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::BC });
-        asm.i(Instr::AddA {
-            src: AluSrc8::HlIndirect,
-        });
-        asm.i(Instr::LdReg16AddrFromA {
-            dst: Reg16Addr::Hli,
-        });
-        asm.i(Instr::Inc8 {
-            dst: IncDec8Target::Reg(Reg8::B),
-        });
-        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::BC });
-        asm.i(Instr::AdcA {
-            src: AluSrc8::HlIndirect,
-        });
-        asm.i(Instr::LdReg16AddrFromA {
-            dst: Reg16Addr::Hli,
-        });
-        asm.i(Instr::Inc8 {
-            dst: IncDec8Target::Reg(Reg8::B),
-        });
-        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::BC });
-        asm.i(Instr::AdcA {
-            src: AluSrc8::HlIndirect,
-        });
-        asm.i(Instr::LdReg16AddrFromA {
-            dst: Reg16Addr::Hli,
-        });
-        asm.i(Instr::Inc8 {
-            dst: IncDec8Target::Reg(Reg8::E),
-        });
-        ld_rr(asm, Reg8::A, Reg8::E);
-        asm.i(Instr::CpA {
-            src: AluSrc8::Imm(page_len as u8),
-        });
-        asm.jr(Some(Cond::NZ), &acc);
-    }
-
-    a_from(asm, LANE);
-    asm.i(Instr::Inc8 {
+    asm.i(Instr::Ret {
+        cond: Some(Cond::Z),
+    });
+    asm.i(Instr::Dec8 {
         dst: IncDec8Target::Reg(Reg8::A),
     });
-    a_to(asm, LANE);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(lane_hi as u8),
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ROW_HI),
     });
-    asm.jp(Some(Cond::NZ), &lbl("lane"));
-    asm.i(Instr::Ret { cond: None });
+    asm.jp(None, "tmac_hb_row");
 }
 
 /// `rng_step`: advance the XorShift16 state at [`S_RNG_ADDR`] by one step
@@ -5226,18 +5758,27 @@ pub(crate) struct StateRomPlan {
     pub(crate) params: ParamsBlob,
     pub(crate) params_bank: usize,
     pub(crate) state_bank0: usize,
-    /// Rows served by each state-table bank, in bank order.
-    pub(crate) state_bank_rows: Vec<u8>,
-    pub(crate) state_stride: usize,
+    /// Generated callable code chunks for `state_out` (one per ROM bank,
+    /// entered at [`CHUNK_ENTRY`]).
+    pub(crate) state_out_chunks: Vec<Vec<u8>>,
+    /// True when the embedding records carry precomputed `norm0 + state_in` i16
+    /// accumulators inside their power-of-two stride padding (`!dumps_enabled`
+    /// and `3*d_model + 2*state_slots <= emb_stride`). When true, the `state_in`
+    /// weight stream is omitted from the ROM and `emb_copy24` populates `l.acc`
+    /// directly.
+    pub(crate) precompute_state_in: bool,
     pub(crate) emb_bank0: usize,
     pub(crate) emb_stride: usize,
     pub(crate) emb_bank_count: usize,
     pub(crate) head_bank0: usize,
-    /// (lane_lo, lane_hi) per head bank.
+    /// (lane_lo, lane_hi) per head bank (used by SinglePage and WramStreamed).
     pub(crate) head_groups: Vec<(usize, usize)>,
     /// Number of streamed logit output-pages (`ceil(vocab / 85)` under Paged,
-    /// else 1). Head banks are laid out as `n_logit_pages` sets, one per group.
+    /// else 1). Head banks are laid out as `n_logit_pages` sets, one per group,
+    /// except under `SramFull` which uses [`Self::tmac_head`].
     pub(crate) n_logit_pages: usize,
+    /// 4x2-bit Gray-order plane T-MAC head plan (`Some` iff `SramFull`).
+    pub(crate) tmac_head: Option<TmacHeadPlan>,
     /// MoE dispatch plan (`Some` only for a MoE topology, `n_experts > 1`).
     pub(crate) moe: Option<MoePlan>,
     /// When `Some(bank)`, the fully-unrolled `isqrt48` numeric routine is
@@ -5258,12 +5799,22 @@ pub(crate) struct StateRomPlan {
 }
 
 impl StateRomPlan {
+    /// Total ROM banks occupied by the head tables (and T-MAC LUT builder bank,
+    /// when `SramFull`).
+    pub(crate) fn head_bank_count(&self) -> usize {
+        if let Some(tmac) = self.tmac_head {
+            tmac.weight_bank_count() + 1
+        } else {
+            self.head_groups.len() * self.n_logit_pages
+        }
+    }
+
     /// Bank number of the first caller-owned `extra_banks` bank (the ones passed
     /// as `extra_bank_payloads` to [`assemble_state_rom`]), i.e. immediately
     /// after the weight/params/state/emb/head banks and any MoE router/scale
     /// banks. Mirrors the `extras_bank0` computation in `assemble_state_rom`.
     pub(crate) fn extras_bank0(&self) -> usize {
-        let mut b = self.head_bank0 + self.head_groups.len() * self.n_logit_pages;
+        let mut b = self.head_bank0 + self.head_bank_count();
         if let Some(moe) = &self.moe {
             b += moe.router_bank.len() + moe.scale_bank.len();
         }
@@ -5319,7 +5870,7 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
     let t = model.topology;
     let l = &layout;
 
-    if paged_head_storage == PagedHeadStorage::SramFull {
+    let tmac_geom = if paged_head_storage == PagedHeadStorage::SramFull {
         if t.logit_paging != crate::state_model_ref::LogitPaging::Paged {
             return Err(ModelRomError::UnsupportedTopology {
                 detail: "SramFull head storage requires LogitPaging::Paged".to_string(),
@@ -5338,15 +5889,65 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
                 ),
             });
         }
+        // Choose T-MAC tile width from remaining 8 KiB SRAM headroom above the
+        // full-logit region:
+        //   V <= 1280 (<= 0x0F00 B): 8 groups/tile at $B000..$BFFF (4 KiB LUTs)
+        //   V <= 2304 (<= 0x1B00 B): 2 groups/tile at $BC00..$BFFF (1 KiB LUTs)
+        let (groups_per_tile, lut_page0) = if logit_bytes <= 0x0F00 {
+            (8usize, 0xB0u8)
+        } else if logit_bytes <= 0x1B00 {
+            (2usize, 0xBCu8)
+        } else {
+            return Err(ModelRomError::UnsupportedTopology {
+                detail: format!(
+                    "SramFull T-MAC LUTs need at least 1 KiB above {logit_bytes} logit bytes"
+                ),
+            });
+        };
+        let lanes_per_tile = 4 * groups_per_tile;
+        let n_tiles = t.d_model.div_ceil(lanes_per_tile);
+        let ids_per_bank = BANK_BYTES / (4 * groups_per_tile);
+        let banks_per_tile = t.vocab.div_ceil(ids_per_bank);
+        Some((
+            groups_per_tile,
+            lanes_per_tile,
+            n_tiles,
+            ids_per_bank,
+            banks_per_tile,
+            lut_page0,
+        ))
+    } else {
+        None
+    };
+
+    // Embedding table: power-of-two stride >= 256 (single-page rows so the
+    // in-bank address is just a page number). Decide precomputed `state_in`
+    // here so we can omit the unused `state_in` weight stream/chunks.
+    let emb_stride = (3 * t.d_model).next_power_of_two().max(256);
+    if emb_stride > BANK_BYTES {
+        return Err(ModelRomError::TableRowTooWide { stride: emb_stride });
     }
+    let emb_rpb = BANK_BYTES / emb_stride;
+    let emb_bank_count = t.vocab.div_ceil(emb_rpb);
+    if emb_bank_count > 256 {
+        return Err(ModelRomError::UnsupportedTopology {
+            detail: format!(
+                "embedding table needs {emb_bank_count} banks, but emb_copy24 supports at most 256"
+            ),
+        });
+    }
+    let precompute_state_in = !l.dumps_enabled && (3 * t.d_model + 2 * t.state_slots <= emb_stride);
 
     // Both lowerings enumerate matvecs in the same forward-pass order:
-    // state_in, then (up, down) per block.
+    // optional state_in (when not precomputed in the embedding padding), then
+    // (up, down) per block.
     let mut per_matvec_chunks: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut v2_streams: Vec<(Vec<u8>, bool)> = Vec::new();
     match lowering {
         WeightLowering::V3 => {
-            per_matvec_chunks.push(build_matvec_chunks_at(&model.state_in, l.act, l.acc)?);
+            if !precompute_state_in {
+                per_matvec_chunks.push(build_matvec_chunks_at(&model.state_in, l.act, l.acc)?);
+            }
             for (up, down) in &model.blocks {
                 per_matvec_chunks.push(build_matvec_chunks_at(up, l.act, l.acc)?);
                 match model.down_width {
@@ -5364,9 +5965,11 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
             }
         }
         WeightLowering::V2Dispatch => {
-            v2_streams.push((build_matvec_stream_i16(&model.state_in)?, false));
+            if !precompute_state_in {
+                v2_streams.push((build_matvec_stream_i16(&model.state_in)?, false));
+            }
             if t.is_moe() {
-                // MoE V2 enumeration: state_in, then per block `for e in
+                // MoE V2 enumeration: optional state_in, then per block `for e in
                 // 0..n_experts { up_e, down_e }`. The existing packing loop
                 // below feeds all experts' streams contiguously; only WHICH
                 // streams feed it changes. `moe_stream_index[block][e] =
@@ -5439,6 +6042,9 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
         }
     }
 
+    // Generated code chunks for the ternary state out-projection (`state_out`).
+    let state_out_chunks = build_state_out_chunks(&model.state_out, l.state, l.sacc)?;
+
     let weight_chunk_count: usize = match lowering {
         WeightLowering::V3 => per_matvec_chunks.iter().map(Vec::len).sum(),
         WeightLowering::V2Dispatch => v2_weight_banks.len(),
@@ -5447,8 +6053,8 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
         WeightLowering::V3 => per_matvec_chunks
             .iter()
             .flat_map(|chunks| chunks.iter().map(Vec::len))
-            .sum(),
-        WeightLowering::V2Dispatch => v2_weight_banks.iter().map(Vec::len).sum(),
+            .sum::<usize>(),
+        WeightLowering::V2Dispatch => v2_weight_banks.iter().map(Vec::len).sum::<usize>(),
     };
 
     // Params blob (one bank).
@@ -5508,13 +6114,13 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
                 });
             };
             rank = fixed_router.rank();
-            // The router bank also carries the per-expert dispatch table (12
+            // The router bank also carries the per-expert dispatch table (14
             // bytes/expert), prepended in the finalization step; check the total
             // fits one bank.
             let router = fixed_router.param_bytes();
-            if router.len() + t.n_experts * 12 > BANK_BYTES {
+            if router.len() + t.n_experts * MOE_DISP_ENTRY > BANK_BYTES {
                 return Err(ModelRomError::ParamsBankOverflow {
-                    bytes: router.len() + t.n_experts * 12,
+                    bytes: router.len() + t.n_experts * MOE_DISP_ENTRY,
                 });
             }
             router_params.push(router);
@@ -5550,48 +6156,15 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
         blocks,
     };
 
-    // State out-projection table: power-of-two row stride, multi-bank.
-    let state_stride = t.state_slots.next_power_of_two();
-    if state_stride > BANK_BYTES {
-        return Err(ModelRomError::TableRowTooWide {
-            stride: state_stride,
-        });
-    }
-    let state_rpb = BANK_BYTES / state_stride;
-    let mut state_bank_rows = Vec::new();
-    let mut remaining = t.d_model;
-    while remaining > 0 {
-        let rows = remaining.min(state_rpb);
-        state_bank_rows.push(rows as u8);
-        remaining -= rows;
-    }
-
-    // Embedding table: power-of-two stride >= 256 (single-page rows so the
-    // in-bank address is just a page number).
-    let emb_stride = (3 * t.d_model).next_power_of_two().max(256);
-    if emb_stride > BANK_BYTES {
-        return Err(ModelRomError::TableRowTooWide { stride: emb_stride });
-    }
-    let emb_rpb = BANK_BYTES / emb_stride;
-    let emb_bank_count = t.vocab.div_ceil(emb_rpb);
-    if emb_bank_count > 256 {
-        return Err(ModelRomError::UnsupportedTopology {
-            detail: format!(
-                "embedding table needs {emb_bank_count} banks, but emb_copy24 supports at most 256"
-            ),
-        });
-    }
-
-    // Head: 64 lane pages of 256 bytes per bank.
+    // Head: 64 lane pages of 256 bytes per bank (SinglePage / WramStreamed).
     let head_groups: Vec<(usize, usize)> = (0..t.d_model)
         .step_by(64)
         .map(|lo| (lo, (lo + 64).min(t.d_model)))
         .collect();
 
     // Under Paged, each of the `n_logit_pages` output-pages gets its own set
-    // of head banks (one per lane group), so a page's `<= LOGIT_PAGE_IDS` head
-    // weights are addressable by page-local id 0..84 within a 256-byte lane
-    // page. SinglePage keeps one head bank set (n_logit_pages == 1).
+    // of head banks (one per lane group) under WramStreamed, or folded from
+    // full SRAM under SramFull. SinglePage keeps one head bank set (1).
     let n_logit_pages = match t.logit_paging {
         crate::state_model_ref::LogitPaging::SinglePage => 1,
         crate::state_model_ref::LogitPaging::Paged => t
@@ -5602,24 +6175,42 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
 
     let params_bank = 1 + weight_chunk_count;
     let state_bank0 = params_bank + 1;
-    let emb_bank0 = state_bank0 + state_bank_rows.len();
+    let emb_bank0 = state_bank0 + state_out_chunks.len();
     let head_bank0 = emb_bank0 + emb_bank_count;
-    let head_bank_count = head_groups.len() * n_logit_pages;
+    let tmac_head = tmac_geom.map(
+        |(groups_per_tile, lanes_per_tile, n_tiles, ids_per_bank, banks_per_tile, lut_page0)| {
+            TmacHeadPlan {
+                groups_per_tile,
+                lanes_per_tile,
+                n_tiles,
+                ids_per_bank,
+                banks_per_tile,
+                lut_page0,
+                lut_bank: head_bank0 + n_tiles * banks_per_tile,
+            }
+        },
+    );
+    let head_bank_count = if let Some(tmac) = tmac_head {
+        tmac.weight_bank_count() + 1
+    } else {
+        head_groups.len() * n_logit_pages
+    };
     // MoE data banks come after the head banks: per block a router bank then a
     // scale bank (interleaved block by block).
     let moe_bank0 = head_bank0 + head_bank_count;
 
     // Finalize the MoE plan: derive `expert_placements[block][e]` from the
-    // linear `v2_placements` (stream 0 = state_in, then per block per expert
-    // (up, down)), and assign the router/scale bank numbers.
+    // linear `v2_placements` (optional stream 0 = state_in, then per block per
+    // expert (up, down)), and assign the router/scale bank numbers.
     let moe = moe_data.map(|d| {
         let n_experts = t.n_experts;
+        let base_idx = usize::from(!precompute_state_in);
         let mut expert_placements =
             Vec::<Vec<(V2MatvecPlacement, V2MatvecPlacement)>>::with_capacity(t.n_blocks);
         for block in 0..t.n_blocks {
             let mut per_expert = Vec::with_capacity(n_experts);
             for e in 0..n_experts {
-                let up_idx = 1 + (block * n_experts + e) * 2;
+                let up_idx = base_idx + (block * n_experts + e) * 2;
                 let down_idx = up_idx + 1;
                 per_expert.push((v2_placements[up_idx], v2_placements[down_idx]));
             }
@@ -5694,14 +6285,15 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
         params,
         params_bank,
         state_bank0,
-        state_bank_rows,
-        state_stride,
+        state_out_chunks,
+        precompute_state_in,
         emb_bank0,
         emb_stride,
         emb_bank_count,
         head_bank0,
         head_groups,
         n_logit_pages,
+        tmac_head,
         moe,
         isqrt_bank,
         bank_count,
@@ -6134,6 +6726,45 @@ fn emit_v2_store_wacc(asm: &mut ModelAsm, advance: bool) {
     }
 }
 
+/// Emit the callable `advance_state` subroutine: loads the embedding row for
+/// `(S_INPUT_HI_ADDR:S_INPUT_ADDR)` into `l.x`, populates `l.acc` (either from
+/// the precomputed embedding record tail or by running `norm24` + `state_in`),
+/// and updates the recurrent state via `state_update`.
+///
+/// The full per-token forward calls `advance_state` first; multi-token prompt
+/// warm loops on single-recurrence shells can call `advance_state` alone for
+/// intermediate prompt tokens (`widx + 1 < token_len`) because nothing after
+/// `state_update` modifies the carried state.
+fn emit_advance_state(asm: &mut ModelAsm, plan: &StateRomPlan) {
+    let l = &plan.layout;
+    let t = &l.topology;
+    let params_bank = plan.params_bank as u16;
+    asm.label("advance_state");
+    a_from(asm, S_INPUT_ADDR);
+    asm.call("emb_copy24");
+    if !plan.precompute_state_in {
+        asm.call("norm24");
+        if l.dumps_enabled {
+            emit_copy16(asm, l.act, l.dump_snorm, t.d_model);
+        }
+        match plan.lowering {
+            WeightLowering::V3 => {
+                let mut next_bank = 1u16;
+                emit_call_chunks(asm, plan.per_matvec_chunks[0].len(), &mut next_bank);
+            }
+            WeightLowering::V2Dispatch => {
+                emit_v2_matvec_call(asm, plan.v2_placements[0]);
+            }
+        }
+        if l.dumps_enabled {
+            emit_copy16(asm, l.acc, l.dump_inacc, 2 * t.state_slots);
+        }
+    }
+    set_bank(asm, params_bank);
+    asm.call("state_update");
+    asm.i(Instr::Ret { cond: None });
+}
+
 /// Emit the per-token forward pass (embedding copy through `argmax_v`),
 /// leaving the argmax at [`S_ARGMAX_ADDR`] and the i24 logits at
 /// `layout.logits`. The caller owns the surrounding labels and any decode
@@ -6144,33 +6775,24 @@ pub(crate) fn emit_state_forward_body(asm: &mut ModelAsm, plan: &StateRomPlan) {
     let params_bank = plan.params_bank as u16;
     let scales_at = |off: u16| CHUNK_ENTRY + off;
 
-    a_from(asm, S_INPUT_ADDR);
-    asm.call("emb_copy24");
-
     let mut chunk_iter = plan.per_matvec_chunks.iter();
     let mut next_bank: u16 = 1;
     let mut mv: usize = 0;
 
     // --- state stage ---
-    asm.call("norm24");
-    if l.dumps_enabled {
-        emit_copy16(asm, l.act, l.dump_snorm, t.d_model);
+    asm.call("advance_state");
+    if !plan.precompute_state_in {
+        // `advance_state` consumed matvec 0 (`state_in`). Advance our cursor so
+        // FFN block 0 dispatches the first FFN matrix.
+        if plan.lowering == WeightLowering::V3 {
+            let state_in_chunks = chunk_iter.next().expect("state_in chunks exist");
+            next_bank += state_in_chunks.len() as u16;
+        }
+        mv += 1;
     }
-    emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank);
-    if l.dumps_enabled {
-        emit_copy16(asm, l.acc, l.dump_inacc, 2 * t.state_slots);
-    }
-    set_bank(asm, params_bank);
-    asm.call("state_update");
-    // out projection across the state-table banks
-    ptr_init(asm, OPTR, l.sacc);
-    for (i, &rows) in plan.state_bank_rows.iter().enumerate() {
-        set_bank(asm, (plan.state_bank0 + i) as u16);
-        ptr_init(asm, WPTR, CHUNK_ENTRY);
-        ld_r_imm(asm, Reg8::A, rows);
-        a_to(asm, ROWCNT);
-        asm.call("state_out_mv");
-    }
+    // Generated state out-projection chunks -> l.sacc, then epilogue.
+    let mut state_out_bank = plan.state_bank0 as u16;
+    emit_call_chunks(asm, plan.state_out_chunks.len(), &mut state_out_bank);
     set_bank(asm, params_bank);
     asm.call("state_out_ep");
 
@@ -6333,11 +6955,44 @@ fn emit_state_paged_epilogue(asm: &mut ModelAsm, plan: &StateRomPlan) {
             }
         }
         PagedHeadStorage::SramFull => {
-            // Full-vector storage is zeroed once. Each group routine walks all
-            // pages for every lane, so each lane LUT is constructed once.
-            emit_zero16(asm, SRAM_FULL_LOGITS_BASE, (3 * t.vocab) as u16);
-            for (g, _) in plan.head_groups.iter().enumerate() {
-                asm.call(&format!("head_grp_sram_{g}"));
+            let tmac = plan
+                .tmac_head
+                .expect("SramFull plan carries a T-MAC head plan");
+            // Initialize every 3-byte SRAM logit to C_off = -128 * sum(q).
+            asm.call("tmac_init_logits");
+            // For each tile, build its Gray-order SRAM LUTs once via the
+            // switchable LUT-builder bank, then accumulate all output IDs across
+            // the tile's packed 4x2-bit plane weight banks.
+            for tile in 0..tmac.n_tiles {
+                set_bank(asm, tmac.lut_bank as u16);
+                ld_r_imm(asm, Reg8::A, (tile * tmac.lanes_per_tile) as u8);
+                asm.i(Instr::Call {
+                    cond: None,
+                    addr: CHUNK_ENTRY,
+                });
+                ld_r_imm(asm, Reg8::A, (SRAM_FULL_LOGITS_BASE & 0xFF) as u8);
+                asm.i(Instr::LdHighDirectFromA {
+                    offset: HighDirectOffset::new(HRAM_TMAC_OUT_LO),
+                });
+                ld_r_imm(asm, Reg8::A, (SRAM_FULL_LOGITS_BASE >> 8) as u8);
+                asm.i(Instr::LdHighDirectFromA {
+                    offset: HighDirectOffset::new(HRAM_TMAC_OUT_HI),
+                });
+                for b_idx in 0..tmac.banks_per_tile {
+                    let id_lo = b_idx * tmac.ids_per_bank;
+                    let rows = (t.vocab - id_lo).min(tmac.ids_per_bank);
+                    let bank = plan.head_bank0 + tile * tmac.banks_per_tile + b_idx;
+                    set_bank(asm, bank as u16);
+                    ld_r_imm(asm, Reg8::A, (rows & 0xFF) as u8);
+                    asm.i(Instr::LdHighDirectFromA {
+                        offset: HighDirectOffset::new(HRAM_TMAC_ROW_LO),
+                    });
+                    ld_r_imm(asm, Reg8::A, ((rows - 1) >> 8) as u8);
+                    asm.i(Instr::LdHighDirectFromA {
+                        offset: HighDirectOffset::new(HRAM_TMAC_ROW_HI),
+                    });
+                    asm.call("tmac_head_bank");
+                }
             }
             // Reuse the established fold machinery verbatim. Copying in page
             // order also preserves the token-end contract: the final page is
@@ -6397,13 +7052,23 @@ pub(crate) fn emit_state_routines_and_tables(
 ) {
     let l = &plan.layout;
     let t = &l.topology;
-    match plan.lowering {
-        WeightLowering::V3 => emit_chunk_run(asm, plan.animate),
-        WeightLowering::V2Dispatch => emit_matvec_v2(asm, l),
+    // `chunk_run` dispatches generated `state_out` chunks on every ROM and V3
+    // matvec chunks under `WeightLowering::V3`.
+    emit_chunk_run(asm, plan.animate);
+    if plan.lowering == WeightLowering::V2Dispatch {
+        emit_matvec_v2(asm, l);
     }
     emit_copy_bytes(asm);
     let emb_wide = t.logit_paging == crate::state_model_ref::LogitPaging::Paged;
-    emit_emb_copy24(asm, l, plan.emb_bank0 as u16, plan.emb_stride, emb_wide);
+    emit_emb_copy24(
+        asm,
+        l,
+        plan.emb_bank0 as u16,
+        plan.emb_stride,
+        emb_wide,
+        plan.precompute_state_in,
+    );
+    emit_advance_state(asm, plan);
     emit_mul16x8(asm);
     emit_mul16(asm);
     // `isqrt48` (~4.8 KiB fully unrolled) stays in bank 0 for every ROM except
@@ -6434,8 +7099,6 @@ pub(crate) fn emit_state_routines_and_tables(
         CHUNK_ENTRY + plan.params.state_in_scales,
         CHUNK_ENTRY + plan.params.decay,
     );
-    let state_pad = (plan.state_stride - t.state_slots) as u8;
-    emit_state_out_matvec(asm, l, state_pad);
     emit_state_out_epilogue(asm, l, CHUNK_ENTRY + plan.params.state_out_scales);
     emit_resid_add24(asm);
     if plan.moe.is_some() {
@@ -6461,14 +7124,18 @@ pub(crate) fn emit_state_routines_and_tables(
             }
         }
         crate::state_model_ref::LogitPaging::Paged => {
-            for (g, &(lo, hi)) in plan.head_groups.iter().enumerate() {
-                match plan.paged_head_storage {
-                    PagedHeadStorage::WramStreamed => {
+            match plan.paged_head_storage {
+                PagedHeadStorage::WramStreamed => {
+                    for (g, &(lo, hi)) in plan.head_groups.iter().enumerate() {
                         emit_head_group_paged(asm, l, g, lo, hi);
                     }
-                    PagedHeadStorage::SramFull => {
-                        emit_head_group_paged_sram(asm, plan, g, lo, hi);
-                    }
+                }
+                PagedHeadStorage::SramFull => {
+                    let tmac = plan
+                        .tmac_head
+                        .expect("SramFull plan carries a T-MAC head plan");
+                    emit_tmac_init_logits(asm, l);
+                    emit_tmac_head_bank(asm, tmac);
                 }
             }
             emit_argmax_fold_pg(asm, l);
@@ -6525,22 +7192,9 @@ pub(crate) fn assemble_state_rom(
     extra_bank_payloads: &[Vec<u8>],
 ) -> Result<(Vec<u8>, RomSize, usize), ModelRomError> {
     let t = model.topology;
-    // State out-projection weight table banks: row-major i8 rows padded to
-    // the power-of-two stride.
-    let mut state_tables: Vec<Vec<u8>> = Vec::new();
-    let mut row = 0usize;
-    for &rows in &plan.state_bank_rows {
-        let mut bank = Vec::with_capacity(usize::from(rows) * plan.state_stride);
-        for _ in 0..rows {
-            for &w in model.state_out.row(row) {
-                bank.push(w as u8);
-            }
-            bank.resize(bank.len() + (plan.state_stride - t.state_slots), 0);
-            row += 1;
-        }
-        state_tables.push(bank);
-    }
-    // Embedding banks: i24 LE rows padded to the power-of-two stride.
+    // Embedding banks: i24 LE rows (plus precomputed i16 state_in accumulators
+    // when `plan.precompute_state_in` fits inside the stride padding) padded
+    // to the power-of-two stride.
     let emb_rpb = BANK_BYTES / plan.emb_stride;
     let mut emb_tables: Vec<Vec<u8>> = Vec::new();
     for bank_idx in 0..plan.emb_bank_count {
@@ -6552,37 +7206,97 @@ pub(crate) fn assemble_state_rom(
             // The full `usize` id lookup (`emb_resid_row_at`) is REQUIRED: `id
             // as u8` would alias ids >= 256 (wide-vocab subword models) to rows
             // 0..255. SinglePage/charset (vocab <= 85) is unaffected (id < 256).
-            for &v in model.emb_resid_row_at(id) {
+            let emb_row = model.emb_resid_row_at(id);
+            for &v in emb_row {
                 bank.extend_from_slice(&v.to_le_bytes()[..3]);
+            }
+            if plan.precompute_state_in {
+                let mut dummy_stats = crate::model_ref::IntForwardStats::new();
+                let q = crate::state_model_ref::int_norm_quant24(emb_row, &mut dummy_stats);
+                let mut state_norm_act = vec![0u8; t.d_model];
+                for (a, qv) in state_norm_act.iter_mut().zip(q.iter()) {
+                    *a = (qv + 128) as u8;
+                }
+                let mut in_acc = vec![0i16; t.state_slots];
+                crate::model_ref::int_matvec(
+                    &model.state_in.layer,
+                    &model.state_in.biases,
+                    &state_norm_act,
+                    &mut in_acc,
+                    &mut dummy_stats,
+                );
+                for &acc in &in_acc {
+                    bank.extend_from_slice(&acc.to_le_bytes());
+                }
             }
             bank.resize(before + plan.emb_stride, 0);
         }
         emb_tables.push(bank);
     }
-    // Head banks: 64 lane pages of 256 bytes each. SinglePage lays one bank set
-    // (page 0 = all `vocab` ids), byte-identical to before paging existed.
-    // Paged lays `n_logit_pages` bank sets in page-major order (page, group):
-    // set `pg`'s bank for group g holds head weights for lanes [lo..hi) and the
-    // <=85 ids [pg*85 .. pg*85+len), stored at lane-page-local offset local_id.
-    // The full `usize` id lookup (`head_i8_row_at`) is REQUIRED: `id as u8`
-    // would alias ids >= 256 to rows 0..255.
+    // Head banks:
+    // - `SramFull` (`plan.tmac_head = Some(tmac)`): 4x2-bit Gray-order plane
+    //   weights packed as tile -> bank (id slice) -> id -> plane 3..0 -> group,
+    //   followed by one switchable bank holding the unrolled Gray LUT builder.
+    // - `SinglePage` / `WramStreamed`: 64 lane pages of 256 bytes per bank in
+    //   page-major order (page, group).
     const PAGE_IDS: usize = crate::state_model_ref::LOGIT_PAGE_IDS;
     let mut head_tables: Vec<Vec<u8>> = Vec::new();
-    for page in 0..plan.n_logit_pages {
-        let id_lo = page * PAGE_IDS;
-        let id_hi = ((page + 1) * PAGE_IDS).min(t.vocab);
-        for &(lo, hi) in &plan.head_groups {
-            let mut bank = vec![0u8; (hi - lo) * 256];
-            for (p, lane) in (lo..hi).enumerate() {
-                for (local, global) in (id_lo..id_hi).enumerate() {
-                    bank[p * 256 + local] = model.head_i8_row_at(global)[lane] as u8;
+    if let Some(tmac) = plan.tmac_head {
+        let rank4 = gray_rank_base4_lut();
+        for tile in 0..tmac.n_tiles {
+            let tile_lane0 = tile * tmac.lanes_per_tile;
+            for b_idx in 0..tmac.banks_per_tile {
+                let id_lo = b_idx * tmac.ids_per_bank;
+                let id_hi = ((b_idx + 1) * tmac.ids_per_bank).min(t.vocab);
+                let mut bank = Vec::with_capacity((id_hi - id_lo) * 4 * tmac.groups_per_tile);
+                for id in id_lo..id_hi {
+                    let row = model.head_i8_row_at(id);
+                    for plane in (0..4usize).rev() {
+                        let shift = 2 * plane;
+                        for g in 0..tmac.groups_per_tile {
+                            let lane0 = tile_lane0 + 4 * g;
+                            let mut key = 0usize;
+                            for i in 0..4usize {
+                                let lane = lane0 + i;
+                                let digit = if lane < t.d_model {
+                                    let u = (i16::from(row[lane]) + 128) as u8;
+                                    usize::from((u >> shift) & 3)
+                                } else {
+                                    0
+                                };
+                                key |= digit << (2 * i);
+                            }
+                            bank.push(rank4[key]);
+                        }
+                    }
                 }
+                head_tables.push(bank);
             }
-            head_tables.push(bank);
+        }
+        head_tables.push(build_tmac_lut_bank(
+            t.d_model,
+            plan.layout.act,
+            tmac.groups_per_tile,
+            tmac.lut_page0,
+        )?);
+        debug_assert_eq!(head_tables.len(), plan.head_bank_count());
+    } else {
+        for page in 0..plan.n_logit_pages {
+            let id_lo = page * PAGE_IDS;
+            let id_hi = ((page + 1) * PAGE_IDS).min(t.vocab);
+            for &(lo, hi) in &plan.head_groups {
+                let mut bank = vec![0u8; (hi - lo) * 256];
+                for (p, lane) in (lo..hi).enumerate() {
+                    for (local, global) in (id_lo..id_hi).enumerate() {
+                        bank[p * 256 + local] = model.head_i8_row_at(global)[lane] as u8;
+                    }
+                }
+                head_tables.push(bank);
+            }
         }
     }
     let table_bytes = plan.params.bytes.len()
-        + state_tables.iter().map(Vec::len).sum::<usize>()
+        + plan.state_out_chunks.iter().map(Vec::len).sum::<usize>()
         + emb_tables.iter().map(Vec::len).sum::<usize>()
         + head_tables.iter().map(Vec::len).sum::<usize>();
 
@@ -6644,8 +7358,8 @@ pub(crate) fn assemble_state_rom(
         CHUNK_ENTRY,
         plan.params.bytes.clone(),
     );
-    for (i, table) in state_tables.into_iter().enumerate() {
-        push_section(&mut pairs, plan.state_bank0 + i, CHUNK_ENTRY, table);
+    for (i, chunk) in plan.state_out_chunks.iter().enumerate() {
+        push_section(&mut pairs, plan.state_bank0 + i, CHUNK_ENTRY, chunk.clone());
     }
     for (i, table) in emb_tables.into_iter().enumerate() {
         push_section(&mut pairs, plan.emb_bank0 + i, CHUNK_ENTRY, table);
@@ -6653,7 +7367,7 @@ pub(crate) fn assemble_state_rom(
     for (i, table) in head_tables.into_iter().enumerate() {
         push_section(&mut pairs, plan.head_bank0 + i, CHUNK_ENTRY, table);
     }
-    let mut extras_bank0 = plan.head_bank0 + plan.head_groups.len() * plan.n_logit_pages;
+    let mut extras_bank0 = plan.head_bank0 + plan.head_bank_count();
     // MoE data banks: per block one router bank (router CODE + dispatch table +
     // router tables, assembled as a self-contained blob entered at CHUNK_ENTRY)
     // then one scale bank.
@@ -7551,5 +8265,180 @@ mod tests {
             !routines_labels(true).contains_key("isqrt48"),
             "relocated bank-0 routines omit isqrt48 (moved to its own bank)"
         );
+    }
+
+    #[test]
+    fn udiv254w_step_identity_holds_for_all_65024_transitions() {
+        // Mirrors the exact 8-bit register arithmetic emitted by `emit_udiv254w`.
+        let step = |r: u8, b: u8| -> (u8, u8) {
+            let mut q = r;
+            let (mut a, c1) = b.overflowing_add(r);
+            if c1 {
+                q = q.checked_add(1).expect("q fits u8");
+                let (a2, c_adj) = a.overflowing_add(2);
+                assert!(!c_adj, "carry reduction +2 never overflows");
+                a = a2;
+            }
+            let (mut a, c2) = a.overflowing_add(r);
+            if c2 {
+                q = q.checked_add(1).expect("q fits u8");
+                let (a2, c_adj) = a.overflowing_add(2);
+                assert!(!c_adj, "carry reduction +2 never overflows");
+                a = a2;
+            }
+            if a >= 254 {
+                a -= 254;
+                q = q.checked_add(1).expect("q fits u8");
+            }
+            (q, a)
+        };
+        for r in 0..254u8 {
+            for b in 0..=255u8 {
+                let num = 256u32 * u32::from(r) + u32::from(b);
+                let (q, rem) = step(r, b);
+                assert_eq!(u32::from(q), num / 254, "r={r} b={b}");
+                assert_eq!(u32::from(rem), num % 254, "r={r} b={b}");
+            }
+        }
+        // Full 32-bit numerator edge cases up to the i24-delta domain ceiling.
+        for n in [
+            0u32,
+            1,
+            253,
+            254,
+            255,
+            65_535,
+            65_536,
+            0x00FF_FFFF,
+            0x7EFF_FFFF,
+            254 * (1 << 23) - 1,
+        ] {
+            let b = n.to_le_bytes();
+            let (q2, r2) = step(b[3], b[2]);
+            let (q1, r1) = step(r2, b[1]);
+            let (q0, _r0) = step(r1, b[0]);
+            let got = (u32::from(q2) << 16) | (u32::from(q1) << 8) | u32::from(q0);
+            assert_eq!(got, n / 254, "n={n:#x}");
+        }
+    }
+
+    #[test]
+    fn gray_order_base4_is_bijection_with_single_step_transitions_and_exact_tmac_dot() {
+        let g = gray_order(4, 4);
+        assert_eq!(g.len(), 256);
+        assert_eq!(g[0], vec![0, 0, 0, 0]);
+        let rank4 = gray_rank_base4_lut();
+        let mut seen = [false; 256];
+        for (rank, tuple) in g.iter().enumerate() {
+            let key = usize::from(tuple[0])
+                | (usize::from(tuple[1]) << 2)
+                | (usize::from(tuple[2]) << 4)
+                | (usize::from(tuple[3]) << 6);
+            assert!(!seen[key], "duplicate tuple {tuple:?}");
+            seen[key] = true;
+            assert_eq!(usize::from(rank4[key]), rank);
+            if rank > 0 {
+                let diffs: Vec<i8> = (0..4)
+                    .map(|c| g[rank][c] as i8 - g[rank - 1][c] as i8)
+                    .filter(|&d| d != 0)
+                    .collect();
+                assert_eq!(diffs.len(), 1, "rank {rank} changed != 1 coord");
+                assert!(
+                    diffs[0] == 1 || diffs[0] == -1,
+                    "rank {rank} diff {}",
+                    diffs[0]
+                );
+            }
+        }
+        // Exact signed dot equivalence via 4x2-bit planes + common -128*sum(q).
+        let q: [i8; 32] = std::array::from_fn(|i| match i % 5 {
+            0 => -127,
+            1 => 127,
+            2 => 0,
+            3 => -1,
+            _ => 42,
+        });
+        let w: [i8; 32] = std::array::from_fn(|i| match i % 6 {
+            0 => -127,
+            1 => 127,
+            2 => -128,
+            3 => 0,
+            4 => 1,
+            _ => -63,
+        });
+        let expected: i32 = w
+            .iter()
+            .zip(q.iter())
+            .map(|(&wi, &qi)| i32::from(wi) * i32::from(qi))
+            .sum();
+        let c_off: i32 = -128 * q.iter().map(|&qi| i32::from(qi)).sum::<i32>();
+        let mut tables = [[0i16; 256]; 8];
+        for grp in 0..8 {
+            for (rank, tuple) in g.iter().enumerate() {
+                let mut sum = 0i16;
+                for i in 0..4 {
+                    sum += i16::from(tuple[i]) * i16::from(q[4 * grp + i]);
+                }
+                tables[grp][rank] = sum;
+            }
+        }
+        let mut horner = 0i32;
+        for plane in (0..4usize).rev() {
+            let shift = 2 * plane;
+            let mut psum = 0i16;
+            for grp in 0..8 {
+                let mut key = 0usize;
+                for i in 0..4 {
+                    let u = (i16::from(w[4 * grp + i]) + 128) as u8;
+                    key |= usize::from((u >> shift) & 3) << (2 * i);
+                }
+                psum = psum
+                    .checked_add(tables[grp][usize::from(rank4[key])])
+                    .expect("8-group plane sum fits i16");
+            }
+            horner = horner * 4 + i32::from(psum);
+        }
+        assert_eq!(c_off + horner, expected);
+    }
+
+    #[test]
+    fn d192_v1024_production_plan_uses_precomputed_state_in_and_12_tmac_head_banks() {
+        let topology = StateTopology {
+            vocab: 1024,
+            logit_paging: crate::state_model_ref::LogitPaging::Paged,
+            ..StateTopology::D192
+        };
+        let ck = synthetic_state_checkpoint_with(topology, 0x1925);
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        let layout = StateWramLayout::plan(topology, lowered.down_width, true).expect("plans");
+        assert!(
+            !layout.dumps_enabled,
+            "d192/V1024 shell uses production layout"
+        );
+        let plan = plan_state_rom_with_paged_head_storage(
+            &lowered,
+            layout,
+            3,
+            WeightLowering::V3,
+            true,
+            PagedHeadStorage::SramFull,
+        )
+        .expect("production plan builds within 512 banks");
+        assert!(
+            plan.precompute_state_in,
+            "state_in precomputed in emb padding"
+        );
+        assert_eq!(
+            plan.per_matvec_chunks.len(),
+            topology.n_blocks * 2,
+            "state_in matvec omitted from V3 chunks"
+        );
+        let tmac = plan.tmac_head.expect("SramFull builds T-MAC head plan");
+        assert_eq!(tmac.groups_per_tile, 8);
+        assert_eq!(tmac.n_tiles, 6);
+        assert_eq!(tmac.banks_per_tile, 2);
+        assert_eq!(tmac.weight_bank_count(), 12);
+        assert_eq!(plan.head_bank_count(), 13);
+        assert!(plan.bank_count <= 512);
     }
 }
