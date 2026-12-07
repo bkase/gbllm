@@ -123,6 +123,18 @@ def _ternary_i8_bytes(arr: np.ndarray) -> bytes:
     return a.tobytes()
 
 
+def _strict_ternary_i8_bytes(arr: np.ndarray, name: str) -> bytes:
+    """Strict int8 {-1,0,1} serializer: validates on-disk I8 dtype and values
+    strictly in {-1, 0, 1} BEFORE any cast."""
+    if arr.dtype != np.dtype("i1"):
+        raise ValueError(f"{name}: expected safetensors I8 (int8) dtype, got {arr.dtype}")
+    a = np.ascontiguousarray(arr)
+    if not np.all(np.isin(a, (-1, 0, 1))):
+        bad = np.unique(a[~np.isin(a, (-1, 0, 1))])
+        raise ValueError(f"{name}: ternary weights must be in {{-1,0,1}}; found {bad.tolist()}")
+    return a.tobytes()
+
+
 def _u16_le_bytes(arr: np.ndarray) -> bytes:
     a = np.ascontiguousarray(arr).astype(np.int64)
     if np.any(a < 0) or np.any(a > 0xFFFF):
@@ -150,7 +162,28 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
     n_experts = topo["n_experts"]
     vocab = topo["vocab"]
     router_rank = topo.get("router_rank")
+    router_type = topo.get("router_type")
     is_moe = n_experts > 1
+
+    if not is_moe:
+        if router_type is not None:
+            raise ValueError(f"dense export must not declare router_type={router_type!r}")
+    else:
+        if router_type is None:
+            if not isinstance(router_rank, int) or isinstance(router_rank, bool) or router_rank < 1:
+                raise ValueError(f"legacy MoE export requires positive int router_rank, got {router_rank!r}")
+        elif router_type == "rank2_fp32":
+            if router_rank != 2 or isinstance(router_rank, bool):
+                raise ValueError(f"router_type='rank2_fp32' requires router_rank=2, got {router_rank!r}")
+        elif router_type == "ternary_norm":
+            if router_rank is not None:
+                raise ValueError(
+                    f"router_type='ternary_norm' must omit router_rank, got {router_rank!r}"
+                )
+        else:
+            raise ValueError(f"unsupported MoE router_type: {router_type!r}")
+
+    is_ternary_norm_router = is_moe and router_type == "ternary_norm"
 
     index: list[dict] = []
 
@@ -197,26 +230,64 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
         _u16_le_bytes(decay_full),
     )
 
-    # FFN blocks: MoE (low-rank router + experts) or dense.
+    # FFN blocks: MoE (low-rank or ternary_norm router + experts) or dense.
+    legacy_router_keys = ("input_projection", "input_bias", "expert_projection", "expert_bias")
     layers: list[dict] = []
     for bi in range(n_blocks):
         if is_moe:
-            router_names = {}
-            for tname, rust_suffix, shape in (
-                ("input_projection", "router_input_projection", [router_rank, d_model]),
-                ("input_bias", "router_input_bias", [router_rank]),
-                ("expert_projection", "router_expert_projection", [n_experts, router_rank]),
-                ("expert_bias", "router_expert_bias", [n_experts]),
-            ):
-                arr = tensors[f"blocks.{bi}.router.{tname}"]
-                if list(arr.shape) != shape:
-                    raise ValueError(f"block{bi} router.{tname} shape {arr.shape} != {shape}")
-                rust_name = f"block{bi}_{rust_suffix}"
+            if is_ternary_norm_router:
+                for legacy_k in legacy_router_keys:
+                    lkey = f"blocks.{bi}.router.{legacy_k}"
+                    if lkey in tensors:
+                        raise ValueError(
+                            f"mixed router payload: ternary_norm export also contains {lkey}"
+                        )
+                tkey = f"blocks.{bi}.router.w_tern"
+                if tkey not in tensors:
+                    raise ValueError(f"ternary_norm export missing {tkey}")
+                arr = tensors[tkey]
+                expected_shape = [n_experts, d_model]
+                if list(arr.shape) != expected_shape:
+                    raise ValueError(f"{tkey} shape {list(arr.shape)} != {expected_shape}")
+                payload = _strict_ternary_i8_bytes(arr, tkey)
+                if len(payload) != n_experts * d_model:
+                    raise ValueError(
+                        f"{tkey} byte length {len(payload)} != {n_experts * d_model}"
+                    )
+                rust_name = f"block{bi}_router.ternary"
                 _write_tensor(
-                    out, index, rust_name, f"tensors/{rust_name}.f32.bin",
-                    f"top1_lowrank_router_{tname}_fp", "f32_le", shape, _f32_bytes(arr),
+                    out,
+                    index,
+                    rust_name,
+                    f"tensors/{rust_name}.i8.bin",
+                    "top1_ternary_norm_router_weights",
+                    "i8 (values in {-1,0,1})",
+                    expected_shape,
+                    payload,
                 )
-                router_names[tname] = rust_name
+                router_entry: dict[str, str] = {"w_tern": rust_name}
+            else:
+                tkey = f"blocks.{bi}.router.w_tern"
+                if tkey in tensors:
+                    raise ValueError(
+                        f"mixed router payload: low-rank export also contains {tkey}"
+                    )
+                router_entry = {}
+                for tname, rust_suffix, shape in (
+                    ("input_projection", "router_input_projection", [router_rank, d_model]),
+                    ("input_bias", "router_input_bias", [router_rank]),
+                    ("expert_projection", "router_expert_projection", [n_experts, router_rank]),
+                    ("expert_bias", "router_expert_bias", [n_experts]),
+                ):
+                    arr = tensors[f"blocks.{bi}.router.{tname}"]
+                    if list(arr.shape) != shape:
+                        raise ValueError(f"block{bi} router.{tname} shape {arr.shape} != {shape}")
+                    rust_name = f"block{bi}_{rust_suffix}"
+                    _write_tensor(
+                        out, index, rust_name, f"tensors/{rust_name}.f32.bin",
+                        f"top1_lowrank_router_{tname}_fp", "f32_le", shape, _f32_bytes(arr),
+                    )
+                    router_entry[tname] = rust_name
             experts = []
             for ei in range(n_experts):
                 emit_ternary(f"blocks.{bi}.experts.{ei}.up", f"block{bi}_expert{ei}_up", "ffn_up", d_ff, d_model)
@@ -229,18 +300,18 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
                         "down_scales": f"block{bi}_expert{ei}_down.scales",
                     }
                 )
-            layers.append(
-                {
-                    "index": bi,
-                    "kind": "prenorm_residual_top1_moe_ffn",
-                    "n_experts": n_experts,
-                    "router_rank": router_rank,
-                    "router": router_names,
-                    "experts": experts,
-                    "up_shape": [d_ff, d_model],
-                    "down_shape": [d_model, d_ff],
-                }
-            )
+            layer_doc: dict = {
+                "index": bi,
+                "kind": "prenorm_residual_top1_moe_ffn",
+                "n_experts": n_experts,
+            }
+            if not is_ternary_norm_router:
+                layer_doc["router_rank"] = router_rank
+            layer_doc["router"] = router_entry
+            layer_doc["experts"] = experts
+            layer_doc["up_shape"] = [d_ff, d_model]
+            layer_doc["down_shape"] = [d_model, d_ff]
+            layers.append(layer_doc)
         else:
             emit_ternary(f"blocks.{bi}.experts.0.up", f"block{bi}_up", "ffn_up", d_ff, d_model)
             emit_ternary(f"blocks.{bi}.experts.0.down", f"block{bi}_down", "ffn_down", d_model, d_ff)
@@ -263,28 +334,40 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
         if is_moe
         else "linear_state_multi_timescale_then_dense_ffn"
     )
-    manifest = {
-        "schema": schema,
-        "source_format": HARDENED_FORMAT,
-        "source_meta": man.get("meta", {}),
-        "topology": {
-            "family": family,
-            "moe": is_moe,
-            "n_experts_per_block": n_experts,
-            "d_model": d_model,
-            "d_ff": d_ff,
-            "n_blocks": n_blocks,
-            "vocab": vocab,
-            "tied_head": True,
-            "sequence_state_kind": "linear_state_multi_timescale",
-            "sequence_state_params": {
-                "state_slots": state_slots,
-                "decay_policy": "MultiTimescale",
-                "decay_raws_by_band": decay_raws,
-                "band_layout": "state_slots partitioned into len(decay_raws) equal contiguous bands; slot s uses decay_raws[s // (state_slots/len)]",
-            },
+    topology_doc: dict = {
+        "family": family,
+        "moe": is_moe,
+        "n_experts_per_block": n_experts,
+        "d_model": d_model,
+        "d_ff": d_ff,
+        "n_blocks": n_blocks,
+        "vocab": vocab,
+        "tied_head": True,
+        "sequence_state_kind": "linear_state_multi_timescale",
+        "sequence_state_params": {
+            "state_slots": state_slots,
+            "decay_policy": "MultiTimescale",
+            "decay_raws_by_band": decay_raws,
+            "band_layout": "state_slots partitioned into len(decay_raws) equal contiguous bands; slot s uses decay_raws[s // (state_slots/len)]",
         },
-        "router_semantics": {
+    }
+    if is_moe and router_type is not None:
+        topology_doc["router_type"] = router_type
+
+    if not is_moe:
+        router_semantics = None
+    elif is_ternary_norm_router:
+        router_semantics = {
+            "kind": "ternary_norm",
+            "note": (
+                "q_i = int_norm_quant24(x); score_e = sum_i W[e,i] * q_i (i32); "
+                "expert = argmax(score) (strict '>', lowest-index tiebreak); "
+                "zero bias, implicit unit scale, unit expert gate; "
+                "shares norm24 activation bytes with expert up projection."
+            ),
+        }
+    else:
+        router_semantics = {
             "kind": "top1_lowrank_router.rs_Top1RouterQat",
             "note": (
                 "hidden = input_projection @ x + input_bias; "
@@ -295,8 +378,13 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
                 "This is the deployed gbf-model router, NOT s8's simplified flat [E,d_model] router."
             ),
         }
-        if is_moe
-        else None,
+
+    manifest = {
+        "schema": schema,
+        "source_format": HARDENED_FORMAT,
+        "source_meta": man.get("meta", {}),
+        "topology": topology_doc,
+        "router_semantics": router_semantics,
         "numeric_convention": {
             "weight_encoding": "Ternary {-1,0,+1}",
             "weight_scale": "per_output_row Q8.8 (u16 raw, f32 = raw/256)",

@@ -150,3 +150,170 @@ def test_rejects_wrong_source_format(tmp_path: Path) -> None:
     (bad / "manifest.json").write_text(json.dumps({"format": "not_hardened"}))
     with pytest.raises(ValueError, match="unexpected hardened format"):
         bridge_hardened_export(bad, tmp_path / "out")
+
+
+_NP_TO_ST_DTYPE = {
+    np.dtype("<f4"): "F32",
+    np.dtype("i1"): "I8",
+    np.dtype("<u2"): "U16",
+    np.dtype("<i2"): "I16",
+}
+
+
+def _write_safetensors_np(path: Path, tensors: dict[str, np.ndarray]) -> None:
+    header: dict[str, dict] = {}
+    blobs: list[bytes] = []
+    offset = 0
+    for name, arr in tensors.items():
+        c_arr = np.ascontiguousarray(arr)
+        dt_key = np.dtype(c_arr.dtype).newbyteorder("<") if c_arr.dtype.itemsize > 1 else c_arr.dtype
+        c_arr = np.ascontiguousarray(c_arr, dtype=dt_key)
+        raw = c_arr.tobytes()
+        header[name] = {
+            "dtype": _NP_TO_ST_DTYPE[c_arr.dtype],
+            "shape": list(c_arr.shape),
+            "data_offsets": [offset, offset + len(raw)],
+        }
+        blobs.append(raw)
+        offset += len(raw)
+    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + b"".join(blobs))
+
+
+def _make_ternary_norm_hardened(
+    base_dir: Path,
+    *,
+    d_model: int = 16,
+    d_ff: int = 32,
+    n_blocks: int = 2,
+    state_slots: int = 16,
+    n_experts: int = 4,
+    vocab: int = 48,
+    router_type: str | None = "ternary_norm",
+    router_rank: int | None = None,
+    router_dtype: np.dtype = np.dtype("i1"),
+    router_bad_value: int | None = None,
+    add_legacy_router_key: bool = False,
+) -> tuple[Path, dict[str, np.ndarray]]:
+    rng = np.random.default_rng(12345)
+    base_dir.mkdir(parents=True, exist_ok=True)
+    tensors: dict[str, np.ndarray] = {
+        "embedding": rng.standard_normal((vocab, d_model)).astype("<f4"),
+    }
+
+    def add_tern(prefix: str, rows: int, cols: int) -> None:
+        tensors[f"{prefix}.w_tern"] = rng.choice(np.array([-1, 0, 1], dtype=np.int8), size=(rows, cols))
+        tensors[f"{prefix}.scale_raw"] = rng.integers(8, 128, size=(rows,), dtype=np.uint16)
+
+    add_tern("state_block.state_in", state_slots, d_model)
+    add_tern("state_block.state_out", d_model, state_slots)
+    routers_manifest: list[dict] = []
+    for bi in range(n_blocks):
+        w = rng.choice(np.array([-1, 0, 1], dtype=np.int8), size=(n_experts, d_model))
+        if router_bad_value is not None and bi == 0:
+            w = w.astype(np.int16)
+            w[0, 0] = router_bad_value
+            if router_dtype == np.dtype("i1"):
+                w = w.astype(np.int8)
+        else:
+            w = w.astype(router_dtype)
+        tkey = f"blocks.{bi}.router.w_tern"
+        tensors[tkey] = w
+        if add_legacy_router_key and bi == 0:
+            tensors[f"blocks.{bi}.router.input_projection"] = np.zeros((2, d_model), dtype="<f4")
+        routers_manifest.append({"block": bi, "dtype": "int8", "tensors": [tkey]})
+        for ei in range(n_experts):
+            add_tern(f"blocks.{bi}.experts.{ei}.up", d_ff, d_model)
+            add_tern(f"blocks.{bi}.experts.{ei}.down", d_model, d_ff)
+
+    _write_safetensors_np(base_dir / "hardened.safetensors", tensors)
+    topo: dict = {
+        "d_model": d_model,
+        "d_ff": d_ff,
+        "n_blocks": n_blocks,
+        "state_slots": state_slots,
+        "n_experts": n_experts,
+        "vocab": vocab,
+    }
+    if router_type is not None:
+        topo["router_type"] = router_type
+    if router_rank is not None:
+        topo["router_rank"] = router_rank
+    manifest = {
+        "format": "gbllm_student_hardened.v1",
+        "topology": topo,
+        "embedding": {"name": "embedding", "dtype": "float32", "shape": [vocab, d_model]},
+        "decay_raws": [128, 192, 224, 240],
+        "act_fake_quant": {"range": 8.0, "qmax": 127, "grid": "Int8 symmetric [-8,8]"},
+        "routers": routers_manifest,
+    }
+    (base_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    return base_dir, tensors
+
+
+def test_ternary_norm_moe_bridge_produces_expected_schema_and_files(tmp_path: Path) -> None:
+    hardened, src = _make_ternary_norm_hardened(tmp_path / "hardened", n_experts=4, d_model=16)
+    out = bridge_hardened_export(hardened, tmp_path / "rust_ckpt")
+    man = json.loads((out / "manifest.json").read_text())
+
+    assert man["schema"] == BRIDGE_SCHEMA_MOE
+    assert man["topology"]["moe"] is True
+    assert man["topology"]["n_experts_per_block"] == 4
+    assert man["topology"]["router_type"] == "ternary_norm"
+    assert man["router_semantics"]["kind"] == "ternary_norm"
+
+    by_name = {t["name"]: t for t in man["tensors"]}
+    for t in man["tensors"]:
+        payload = _read_bin(out, t["file"])
+        assert hashlib.sha256(payload).hexdigest() == t["sha256"], t["name"]
+
+    for bi in range(2):
+        layer = man["layers"][bi]
+        assert "router_rank" not in layer
+        rname = f"block{bi}_router.ternary"
+        assert layer["router"] == {"w_tern": rname}
+        entry = by_name[rname]
+        assert entry["file"] == f"tensors/{rname}.i8.bin"
+        assert entry["role"] == "top1_ternary_norm_router_weights"
+        assert entry["dtype"] == "i8 (values in {-1,0,1})"
+        assert entry["layout"] == "row_major"
+        assert entry["shape"] == [4, 16]
+        raw = _read_bin(out, entry["file"])
+        assert len(raw) == 4 * 16
+        assert set(raw) <= {0xFF, 0x00, 0x01}
+        np.testing.assert_array_equal(
+            np.frombuffer(raw, dtype=np.int8).reshape(4, 16),
+            src[f"blocks.{bi}.router.w_tern"],
+        )
+
+
+def test_ternary_norm_bridge_validates_dtype_values_and_rejects_bad_configs(tmp_path: Path) -> None:
+    # Wrong dtype (F32 with values in {-1, 0, 1}) must fail BEFORE cast.
+    bad_dtype, _ = _make_ternary_norm_hardened(tmp_path / "bad_dtype", router_dtype=np.dtype("<f4"))
+    with pytest.raises(ValueError, match="expected safetensors I8"):
+        bridge_hardened_export(bad_dtype, tmp_path / "out_bad_dtype")
+
+    # Out-of-range trit value (2) must fail.
+    bad_val, _ = _make_ternary_norm_hardened(tmp_path / "bad_val", router_bad_value=2)
+    with pytest.raises(ValueError, match="ternary weights must be in"):
+        bridge_hardened_export(bad_val, tmp_path / "out_bad_val")
+
+    # Mixed router payload (w_tern + input_projection) must fail.
+    mixed, _ = _make_ternary_norm_hardened(tmp_path / "mixed", add_legacy_router_key=True)
+    with pytest.raises(ValueError, match="mixed router payload"):
+        bridge_hardened_export(mixed, tmp_path / "out_mixed")
+
+    # router_rank present on ternary_norm must fail.
+    with_rank, _ = _make_ternary_norm_hardened(tmp_path / "with_rank", router_rank=2)
+    with pytest.raises(ValueError, match="must omit router_rank"):
+        bridge_hardened_export(with_rank, tmp_path / "out_with_rank")
+
+    # Unknown router_type must fail.
+    unknown, _ = _make_ternary_norm_hardened(tmp_path / "unknown", router_type="bogus_router")
+    with pytest.raises(ValueError, match="unsupported MoE router_type"):
+        bridge_hardened_export(unknown, tmp_path / "out_unknown")
+
+    # Explicit rank2_fp32 with non-2 rank must fail.
+    bad_rank2, _ = _make_ternary_norm_hardened(tmp_path / "bad_rank2", router_type="rank2_fp32", router_rank=3)
+    with pytest.raises(ValueError, match="requires router_rank=2"):
+        bridge_hardened_export(bad_rank2, tmp_path / "out_bad_rank2")

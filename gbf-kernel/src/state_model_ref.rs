@@ -760,9 +760,254 @@ impl FixedRouter {
     }
 }
 
+/// Bias-free, unit-scale ternary top-1 MoE router (`ternary_norm`): runs on the
+/// block's exact pre-norm Int8 activation `q_i = act_i - 128` (`int_norm_quant24(x)`),
+/// computes `score_e = sum_i W[e, i] * q_i` in `i32` (fits signed `i16` on device
+/// for `d_model <= 255`: `|score_e| <= 127 * d_model <= 32,385`), and selects the
+/// lowest expert index attaining strict `>` max.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TernaryNormRouter {
+    d_model: usize,
+    n_experts: usize,
+    /// Row-major ternary weights `W[e, i] in {-1, 0, +1}`, shape `[n_experts, d_model]`.
+    w_tern: Vec<i8>,
+}
+
+impl TernaryNormRouter {
+    /// Build a `ternary_norm` router from row-major `{-1, 0, +1}` trits of shape
+    /// `[n_experts, d_model]`.
+    pub fn new(d_model: usize, n_experts: usize, w_tern: Vec<i8>) -> Result<Self, StateModelError> {
+        let router = Self {
+            d_model,
+            n_experts,
+            w_tern,
+        };
+        router.validate(usize::MAX)?;
+        Ok(router)
+    }
+
+    /// Structural validation. `block` is used only for error reporting (`usize::MAX`
+    /// outside a checkpoint).
+    pub fn validate(&self, block: usize) -> Result<(), StateModelError> {
+        if self.d_model == 0 {
+            return Err(StateModelError::Shape {
+                what: "ternary_norm router d_model",
+                expected: 1,
+                actual: 0,
+            });
+        }
+        if self.n_experts == 0 {
+            return Err(StateModelError::Shape {
+                what: "ternary_norm router n_experts",
+                expected: 1,
+                actual: 0,
+            });
+        }
+        let expected = self.n_experts * self.d_model;
+        if self.w_tern.len() != expected {
+            return Err(StateModelError::Shape {
+                what: "ternary_norm router w_tern",
+                expected,
+                actual: self.w_tern.len(),
+            });
+        }
+        for (index, &value) in self.w_tern.iter().enumerate() {
+            if !(-1..=1).contains(&value) {
+                return Err(StateModelError::InvalidRouterTrit {
+                    block,
+                    index,
+                    value,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn d_model(&self) -> usize {
+        self.d_model
+    }
+
+    #[must_use]
+    pub fn n_experts(&self) -> usize {
+        self.n_experts
+    }
+
+    #[must_use]
+    pub fn w_tern(&self) -> &[i8] {
+        &self.w_tern
+    }
+
+    #[must_use]
+    pub fn row(&self, expert: usize) -> &[i8] {
+        assert!(
+            expert < self.n_experts,
+            "router expert {expert} out of range"
+        );
+        let start = expert * self.d_model;
+        &self.w_tern[start..start + self.d_model]
+    }
+
+    /// Route the block's exact pre-norm quantized activation `q_i = act_i - 128`
+    /// (`int_norm_quant24(x)`), returning `(chosen_expert, scores_i32)`.
+    /// Seeds from expert 0 and replaces only on strict `>` (lowest index wins ties).
+    #[must_use]
+    pub fn route_q_with_scores(&self, q: &[i16]) -> (usize, Vec<i32>) {
+        debug_assert_eq!(q.len(), self.d_model, "ternary_norm router input width");
+        let mut scores = Vec::with_capacity(self.n_experts);
+        let mut best_e = 0usize;
+        let mut best_v = i32::MIN;
+        for e in 0..self.n_experts {
+            let row = self.row(e);
+            let mut acc: i32 = 0;
+            for (&w, &qi) in row.iter().zip(q.iter()) {
+                acc += i32::from(w) * i32::from(qi);
+            }
+            scores.push(acc);
+            if e == 0 || acc > best_v {
+                best_v = acc;
+                best_e = e;
+            }
+        }
+        (best_e, scores)
+    }
+
+    /// Route `q_i = act_i - 128` to the winning top-1 expert index.
+    #[must_use]
+    pub fn route_q(&self, q: &[i16]) -> usize {
+        self.route_q_with_scores(q).0
+    }
+}
+
+/// MoE router parameter representation in a [`StateCheckpoint`].
+#[derive(Debug, Clone)]
+pub enum StateMoeRouter {
+    /// Legacy low-rank f32 router (`rank2_fp32` / untagged historical rank).
+    Rank2(LowRankRouter),
+    /// Fast bias-free ternary router over the block's pre-norm Int8 activation.
+    TernaryNorm(TernaryNormRouter),
+}
+
+impl StateMoeRouter {
+    pub fn validate(&self, block: usize) -> Result<(), StateModelError> {
+        match self {
+            Self::Rank2(r) => {
+                r.validate(block)?;
+                if r.rank == 0 {
+                    return Err(StateModelError::Shape {
+                        what: "router rank",
+                        expected: 1,
+                        actual: 0,
+                    });
+                }
+                Ok(())
+            }
+            Self::TernaryNorm(r) => r.validate(block),
+        }
+    }
+
+    #[must_use]
+    pub fn d_model(&self) -> usize {
+        match self {
+            Self::Rank2(r) => r.d_model,
+            Self::TernaryNorm(r) => r.d_model,
+        }
+    }
+
+    #[must_use]
+    pub fn n_experts(&self) -> usize {
+        match self {
+            Self::Rank2(r) => r.n_experts,
+            Self::TernaryNorm(r) => r.n_experts,
+        }
+    }
+
+    #[must_use]
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Rank2(_) => "rank2_fp32",
+            Self::TernaryNorm(_) => "ternary_norm",
+        }
+    }
+
+    #[must_use]
+    pub fn as_rank2(&self) -> Option<&LowRankRouter> {
+        match self {
+            Self::Rank2(r) => Some(r),
+            Self::TernaryNorm(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_ternary_norm(&self) -> Option<&TernaryNormRouter> {
+        match self {
+            Self::TernaryNorm(r) => Some(r),
+            Self::Rank2(_) => None,
+        }
+    }
+}
+
+/// Lowered purely-integer MoE router representation in [`IntStateLoweredModel`].
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum LoweredMoeRouter {
+    /// Legacy low-rank fixed-point router (`router-fx.v1`) plus its f32 reference.
+    Rank2 {
+        /// The f32 reference router (kept for the parity gate; NOT used by the
+        /// deployed integer forward).
+        reference: LowRankRouter,
+        /// The purely-integer `router-fx.v1` router the integer forward routes on.
+        fixed: FixedRouter,
+    },
+    /// Fast bias-free ternary router operating on `q_i = act_i - 128`.
+    TernaryNorm(TernaryNormRouter),
+}
+
+impl LoweredMoeRouter {
+    #[must_use]
+    pub fn d_model(&self) -> usize {
+        match self {
+            Self::Rank2 { fixed, .. } => fixed.d_model(),
+            Self::TernaryNorm(r) => r.d_model(),
+        }
+    }
+
+    #[must_use]
+    pub fn n_experts(&self) -> usize {
+        match self {
+            Self::Rank2 { fixed, .. } => fixed.n_experts(),
+            Self::TernaryNorm(r) => r.n_experts(),
+        }
+    }
+
+    #[must_use]
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Rank2 { .. } => "rank2_fp32",
+            Self::TernaryNorm(_) => "ternary_norm",
+        }
+    }
+
+    #[must_use]
+    pub fn as_rank2(&self) -> Option<(&LowRankRouter, &FixedRouter)> {
+        match self {
+            Self::Rank2 { reference, fixed } => Some((reference, fixed)),
+            Self::TernaryNorm(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_ternary_norm(&self) -> Option<&TernaryNormRouter> {
+        match self {
+            Self::TernaryNorm(r) => Some(r),
+            Self::Rank2 { .. } => None,
+        }
+    }
+}
+
 /// A single pre-norm residual FFN block: either a dense up/down pair
 /// (`n_experts == 1`, the byte-exact legacy path) or a top-1 MoE bank of
-/// experts fronted by a [`LowRankRouter`]. Top-1 routing runs exactly one
+/// experts fronted by a [`StateMoeRouter`]. Top-1 routing runs exactly one
 /// expert per block per token, so the active integer FFN math (and therefore
 /// byte-exactness) is identical to the dense block.
 #[derive(Debug, Clone)]
@@ -772,7 +1017,7 @@ pub enum BlockFfn {
         down: TernaryLayer,
     },
     Moe {
-        router: LowRankRouter,
+        router: StateMoeRouter,
         experts: Vec<(TernaryLayer, TernaryLayer)>,
     },
 }
@@ -900,6 +1145,16 @@ pub enum StateModelError {
         expert: usize,
         bound: u64,
     },
+    /// A `ternary_norm` router weight byte is outside `{-1, 0, +1}`.
+    InvalidRouterTrit {
+        block: usize,
+        index: usize,
+        value: i8,
+    },
+    /// MoE blocks within one checkpoint mixed incompatible router variants.
+    MixedMoeRouterKinds {
+        block: usize,
+    },
     /// A MoE block's expert count does not match the declared `n_experts`
     /// (`experts.len() != topology.n_experts`).
     MoeArityMismatch {
@@ -989,6 +1244,18 @@ impl fmt::Display for StateModelError {
                 "block {block} router-fx.v1 raw logit expert {expert} structural bound {bound} \
                  escapes i62"
             ),
+            Self::InvalidRouterTrit {
+                block,
+                index,
+                value,
+            } => write!(
+                f,
+                "block {block} ternary_norm router weight[{index}] = {value} not in {{-1, 0, +1}}"
+            ),
+            Self::MixedMoeRouterKinds { block } => write!(
+                f,
+                "block {block} mixes MoE router kinds within one checkpoint"
+            ),
             Self::MoeArityMismatch {
                 block,
                 expected,
@@ -1056,7 +1323,7 @@ impl StateCheckpoint {
         Self::new_blocks(topology, embedding, state_in, state_out, decay_raw, blocks)
     }
 
-    fn new_blocks(
+    pub fn new_blocks(
         topology: StateTopology,
         embedding: Vec<f32>,
         state_in: TernaryLayer,
@@ -1130,6 +1397,7 @@ impl StateCheckpoint {
                 }
                 Ok(())
             };
+        let mut expected_router_kind: Option<&'static str> = None;
         for (bi, block) in blocks.iter().enumerate() {
             // The FFN kind must agree with the topology. A MoE topology
             // (n_experts > 1) requires Moe blocks (a Dense block would drop
@@ -1155,19 +1423,20 @@ impl StateCheckpoint {
                         });
                     }
                     router.validate(bi)?;
-                    if router.rank == 0 {
-                        return Err(StateModelError::Shape {
-                            what: "router rank",
-                            expected: 1,
-                            actual: 0,
-                        });
-                    }
-                    if router.d_model != t.d_model || router.n_experts != t.n_experts {
+                    if router.d_model() != t.d_model || router.n_experts() != t.n_experts {
                         return Err(StateModelError::Shape {
                             what: "router topology",
                             expected: t.d_model * t.n_experts,
-                            actual: router.d_model * router.n_experts,
+                            actual: router.d_model() * router.n_experts(),
                         });
+                    }
+                    let kind = router.kind_name();
+                    if let Some(prev) = expected_router_kind {
+                        if prev != kind {
+                            return Err(StateModelError::MixedMoeRouterKinds { block: bi });
+                        }
+                    } else {
+                        expected_router_kind = Some(kind);
                     }
                     for (up, down) in experts {
                         check_up_down(up, down)?;
@@ -1215,6 +1484,18 @@ impl StateCheckpoint {
     #[must_use]
     pub fn decay_raw(&self) -> &[u16] {
         &self.decay_raw
+    }
+
+    /// Truthful router kind name: `"none"`, `"rank2_fp32"`, or `"ternary_norm"`.
+    #[must_use]
+    pub fn router_kind_name(&self) -> &'static str {
+        if !self.topology.is_moe() {
+            return "none";
+        }
+        match self.blocks.first() {
+            Some(BlockFfn::Moe { router, .. }) => router.kind_name(),
+            _ => "none",
+        }
     }
 }
 
@@ -1284,21 +1565,34 @@ pub fn f32_state_forward_at(ck: &StateCheckpoint, prev: usize, state: &mut [f32]
     let mut hidden = vec![0.0f32; t.d_ff];
     let mut ffn_delta = vec![0.0f32; t.d_model];
     for block in ck.blocks() {
-        // Top-1 MoE: route on the RAW pre-norm residual, then run the selected
-        // expert; dense blocks run their single up/down pair. Either way the
-        // FFN math below is identical.
-        let (up, down) = match block {
-            BlockFfn::Dense { up, down } => (up, down),
-            BlockFfn::Moe { router, experts } => {
-                let e = router.route_f32(&x);
-                let (u, d) = &experts[e];
-                (u, d)
-            }
-        };
         let mut normed = f32_rms_norm_clip(&x);
         for v in &mut normed {
             *v = f32_act_fake_quant(*v);
         }
+        // Top-1 MoE: legacy low-rank routes on raw pre-norm residual `x`;
+        // `ternary_norm` routes via exact int32 dot over the quantized pre-norm
+        // activation `q`. Dense blocks run their single up/down pair.
+        let (up, down) = match block {
+            BlockFfn::Dense { up, down } => (up, down),
+            BlockFfn::Moe { router, experts } => {
+                let e = match router {
+                    StateMoeRouter::Rank2(r) => r.route_f32(&x),
+                    StateMoeRouter::TernaryNorm(r) => {
+                        let q: Vec<i16> = normed
+                            .iter()
+                            .map(|&v| {
+                                rte_i64(f64::from(v) / f64::from(ACT_RANGE) * f64::from(QMAX))
+                                    .clamp(-i64::from(QMAX), i64::from(QMAX))
+                                    as i16
+                            })
+                            .collect();
+                        r.route_q(&q)
+                    }
+                };
+                let (u, d) = &experts[e];
+                (u, d)
+            }
+        };
         f32_ternary_matvec(up, &normed, &mut hidden);
         for v in &mut hidden {
             *v = f32_act_fake_quant(gelu_approx_f32(*v));
@@ -1374,7 +1668,7 @@ fn layer_needs_i24(layer: &TernaryLayer) -> bool {
 }
 
 /// A lowered FFN block: dense (one up/down `LoweredLayer` pair) or top-1 MoE
-/// (an f32 [`LowRankRouter`] plus one lowered up/down pair per expert). The
+/// (a [`LoweredMoeRouter`] plus one lowered up/down pair per expert). The
 /// integer FFN kernel run for the selected expert is byte-identical to the
 /// dense block — only the expert *selection* is new.
 #[derive(Debug, Clone)]
@@ -1384,12 +1678,8 @@ pub enum LoweredBlockFfn {
         down: LoweredLayer,
     },
     Moe {
-        /// The f32 reference router (kept for the parity gate; NOT used by the
-        /// deployed integer forward).
-        router: LowRankRouter,
-        /// The purely-integer `router-fx.v1` router the integer forward routes
-        /// on (no f32 enters the deployed path).
-        fixed_router: FixedRouter,
+        /// The purely-integer lowered router (`Rank2` fixed-point or `TernaryNorm`).
+        router: LoweredMoeRouter,
         experts: Vec<(LoweredLayer, LoweredLayer)>,
     },
 }
@@ -1974,16 +2264,24 @@ impl IntStateLoweredModel {
                         .iter()
                         .map(|(up, down)| (LoweredLayer::new(up), LoweredLayer::new(down)))
                         .collect();
-                    // Build the deployed purely-integer router (router-fx.v1)
-                    // once at lowering time; the structural width proofs fail
-                    // loud here rather than clamp in the forward.
-                    let fixed_router = FixedRouter::lower(router, block_ffns.len())?;
+                    let lowered_router = match router {
+                        StateMoeRouter::Rank2(r) => {
+                            // Build the deployed purely-integer router (router-fx.v1)
+                            // once at lowering time; the structural width proofs fail
+                            // loud here rather than clamp in the forward.
+                            let fixed = FixedRouter::lower(r, block_ffns.len())?;
+                            LoweredMoeRouter::Rank2 {
+                                reference: r.clone(),
+                                fixed,
+                            }
+                        }
+                        StateMoeRouter::TernaryNorm(r) => LoweredMoeRouter::TernaryNorm(r.clone()),
+                    };
                     // Dense ROM-facing placeholder: expert 0 (the MoE ROM
                     // builder uses `block_ffns`, deploy step 4).
                     blocks.push(lowered_experts[0].clone());
                     block_ffns.push(LoweredBlockFfn::Moe {
-                        router: router.clone(),
-                        fixed_router,
+                        router: lowered_router,
                         experts: lowered_experts,
                     });
                 }
@@ -2039,6 +2337,18 @@ impl IntStateLoweredModel {
     #[must_use]
     pub fn logit_dequant_step(&self) -> f64 {
         f64::from(ACT_RANGE) / f64::from(QMAX) * f64::from(self.head_step)
+    }
+
+    /// Truthful router kind name: `"none"`, `"rank2_fp32"`, or `"ternary_norm"`.
+    #[must_use]
+    pub fn router_kind_name(&self) -> &'static str {
+        if !self.topology.is_moe() {
+            return "none";
+        }
+        match self.block_ffns.first() {
+            Some(LoweredBlockFfn::Moe { router, .. }) => router.kind_name(),
+            _ => "none",
+        }
     }
 
     /// Fresh zero state sized for this model.
@@ -2200,33 +2510,9 @@ impl IntStateLoweredModel {
         let mut down_acc16 = vec![0i16; t.d_model];
         let mut down_acc24 = vec![0i32; t.d_model];
         for (block_idx, block) in self.block_ffns.iter().enumerate() {
-            // Select the block's up/down pair. Dense blocks use their single
-            // pair (byte-identical to the pre-MoE path). MoE blocks route on the
-            // RAW pre-norm residual: the router picks the expert INDEX ONLY and
-            // never re-enters the integer stream, so the FFN math below is
-            // unchanged.
-            let (up, down) = match block {
-                LoweredBlockFfn::Dense { up, down } => (up, down),
-                LoweredBlockFfn::Moe {
-                    fixed_router,
-                    experts,
-                    ..
-                } => {
-                    // PURELY INTEGER routing (router-fx.v1): the fixed-point
-                    // router picks the expert index directly from the raw i24
-                    // Q19.5 residual — no f32 enters the deployed forward. The
-                    // f32 `router` field stays only as the parity reference (the
-                    // gate compares the two). Record the pre-block residual for
-                    // the optional routing audit.
-                    if let Some(sink) = route_audit.as_deref_mut() {
-                        sink.push((block_idx, x.clone()));
-                    }
-                    let e = fixed_router.route(&x);
-                    selected_experts.push(e);
-                    let (u, d) = &experts[e];
-                    (u, d)
-                }
-            };
+            // Compute the block's exact pre-norm Int8 activation ONCE:
+            // `ternary_norm` routes directly on `q_i = act_i - 128`, and every
+            // block feeds `act` into its selected up projection.
             let q = int_norm_quant24(&x, &mut stats.ffn);
             for (a, qv) in act.iter_mut().zip(q.iter()) {
                 *a = (qv + 128) as u8;
@@ -2234,6 +2520,24 @@ impl IntStateLoweredModel {
             if block_idx == 0 {
                 block0_norm_act.copy_from_slice(&act[..t.d_model]);
             }
+            // Select the block's up/down pair. Dense blocks use their single
+            // pair. MoE `Rank2` routes on the raw i24 pre-norm residual `x`;
+            // MoE `TernaryNorm` routes on the exact pre-norm `q` above.
+            let (up, down) = match block {
+                LoweredBlockFfn::Dense { up, down } => (up, down),
+                LoweredBlockFfn::Moe { router, experts } => {
+                    if let Some(sink) = route_audit.as_deref_mut() {
+                        sink.push((block_idx, x.clone()));
+                    }
+                    let e = match router {
+                        LoweredMoeRouter::Rank2 { fixed, .. } => fixed.route(&x),
+                        LoweredMoeRouter::TernaryNorm(r) => r.route_q(&q),
+                    };
+                    selected_experts.push(e);
+                    let (u, d) = &experts[e];
+                    (u, d)
+                }
+            };
 
             int_matvec(
                 &up.layer,
@@ -2489,7 +2793,10 @@ pub fn synthetic_moe_state_checkpoint(topology: StateTopology, seed: u64) -> Sta
                 (u.clone(), d.clone())
             })
             .collect();
-        blocks.push(BlockFfn::Moe { router, experts });
+        blocks.push(BlockFfn::Moe {
+            router: StateMoeRouter::Rank2(router),
+            experts,
+        });
     }
     StateCheckpoint::new_moe(
         topology,
@@ -2500,6 +2807,74 @@ pub fn synthetic_moe_state_checkpoint(topology: StateTopology, seed: u64) -> Sta
         blocks,
     )
     .expect("synthetic MoE checkpoint is valid")
+}
+
+/// Deterministic synthetic **ternary_norm MoE** checkpoint at a MoE topology
+/// (`n_experts >= 1`). Reuses the dense synthetic for embedding/state/decay,
+/// draws distinct per-(block, expert) up/down pairs, and assigns a deterministic
+/// `{-1, 0, +1}` `[n_experts, d_model]` router matrix per block.
+///
+/// # Panics
+/// Panics if the constructed checkpoint fails validation.
+#[must_use]
+pub fn synthetic_ternary_norm_moe_state_checkpoint(
+    topology: StateTopology,
+    seed: u64,
+) -> StateCheckpoint {
+    assert!(topology.n_experts >= 1, "MoE topology needs >= 1 expert");
+    let dense_topo = StateTopology {
+        n_experts: 1,
+        ..topology
+    };
+    let dense = synthetic_state_checkpoint_with(dense_topo, seed);
+    let embedding: Vec<f32> = (0..topology.vocab)
+        .flat_map(|id| dense.embedding_row_at(id).to_vec())
+        .collect();
+
+    let mut rng = seed ^ 0x51a7_c0de_f00d_beef;
+    let mut next = move || {
+        rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+
+    let mut blocks = Vec::with_capacity(topology.n_blocks);
+    for bi in 0..topology.n_blocks {
+        let w_tern: Vec<i8> = (0..topology.n_experts * topology.d_model)
+            .map(|_| match next() % 3 {
+                0 => -1i8,
+                1 => 0i8,
+                _ => 1i8,
+            })
+            .collect();
+        let router = TernaryNormRouter::new(topology.d_model, topology.n_experts, w_tern)
+            .expect("synthetic ternary_norm router valid");
+        let experts: Vec<(TernaryLayer, TernaryLayer)> = (0..topology.n_experts)
+            .map(|ei| {
+                let ck = synthetic_state_checkpoint_with(
+                    dense_topo,
+                    seed ^ ((bi as u64) << 32) ^ ((ei as u64 + 1) << 8),
+                );
+                let (u, d) = ck.blocks()[0].as_dense().expect("synthetic block is dense");
+                (u.clone(), d.clone())
+            })
+            .collect();
+        blocks.push(BlockFfn::Moe {
+            router: StateMoeRouter::TernaryNorm(router),
+            experts,
+        });
+    }
+    StateCheckpoint::new_moe(
+        topology,
+        embedding,
+        dense.state_in.clone(),
+        dense.state_out.clone(),
+        dense.decay_raw().to_vec(),
+        blocks,
+    )
+    .expect("synthetic ternary_norm MoE checkpoint is valid")
 }
 
 #[cfg(test)]
@@ -3098,7 +3473,10 @@ mod tests {
                     (u.clone(), d.clone())
                 })
                 .collect();
-            blocks.push(BlockFfn::Moe { router, experts });
+            blocks.push(BlockFfn::Moe {
+                router: StateMoeRouter::Rank2(router),
+                experts,
+            });
         }
         StateCheckpoint::new_moe(
             topology,
@@ -3144,7 +3522,7 @@ mod tests {
                 )
                 .expect("router valid");
                 BlockFfn::Moe {
-                    router,
+                    router: StateMoeRouter::Rank2(router),
                     experts: vec![(up.clone(), down.clone())],
                 }
             })
@@ -3194,13 +3572,11 @@ mod tests {
         assert_eq!(lowered.block_ffns.len(), topo.n_blocks);
         for b in &lowered.block_ffns {
             match b {
-                LoweredBlockFfn::Moe {
-                    experts,
-                    router,
-                    fixed_router,
-                } => {
+                LoweredBlockFfn::Moe { experts, router } => {
                     assert_eq!(experts.len(), topo.n_experts);
-                    assert_eq!(router.n_experts(), topo.n_experts);
+                    let (ref_router, fixed_router) =
+                        router.as_rank2().expect("legacy synthetic MoE uses Rank2");
+                    assert_eq!(ref_router.n_experts(), topo.n_experts);
                     assert_eq!(fixed_router.n_experts(), topo.n_experts);
                 }
                 LoweredBlockFfn::Dense { .. } => panic!("expected MoE block"),
@@ -3219,8 +3595,14 @@ mod tests {
         // over a token window at least two distinct experts fire in block 0
         // (else the router is degenerate and the test would not exercise
         // dispatch).
-        let LoweredBlockFfn::Moe { router, .. } = &lowered.block_ffns[0] else {
-            panic!("block 0 is MoE");
+        let LoweredBlockFfn::Moe {
+            router: LoweredMoeRouter::Rank2 {
+                reference: router, ..
+            },
+            ..
+        } = &lowered.block_ffns[0]
+        else {
+            panic!("block 0 is Rank2 MoE");
         };
         let mut state = lowered.zero_state();
         let mut input = 3u8;
@@ -3640,5 +4022,67 @@ mod tests {
         .expect("router valid");
         let ftied = FixedRouter::lower(&tied, 0).expect("lowers");
         assert_eq!(ftied.route(&x_i24), 0);
+    }
+
+    #[test]
+    fn ternary_norm_router_handles_all_negative_scores_and_exact_ties() {
+        // All-negative scores: expert 2 has -10 (least negative -> wins).
+        // Expert 3 ties expert 2 at -10 -> expert 2 wins (lowest index).
+        let q = [10i16, 10, 10, 10];
+        let w = vec![
+            -1, -1, -1, -1, // e0: -40
+            -1, -1, 0, 0, // e1: -20
+            -1, 0, 0, 0, // e2: -10  <-- winner
+            0, -1, 0, 0, // e3: -10  (tie with e2)
+        ];
+        let router = TernaryNormRouter::new(4, 4, w).expect("valid ternary_norm router");
+        let (chosen, scores) = router.route_q_with_scores(&q);
+        assert_eq!(scores, vec![-40, -20, -10, -10]);
+        assert_eq!(
+            chosen, 2,
+            "strict > picks least-negative, lowest index on tie"
+        );
+
+        // All-tied zero scores -> expert 0 wins.
+        let zeros = TernaryNormRouter::new(4, 4, vec![0i8; 16]).expect("valid zeros router");
+        assert_eq!(zeros.route_q(&q), 0);
+
+        // Invalid trit rejected.
+        let bad = TernaryNormRouter::new(4, 2, vec![1, 0, -1, 2, 0, 0, 0, 0]);
+        assert!(matches!(
+            bad,
+            Err(StateModelError::InvalidRouterTrit {
+                index: 3,
+                value: 2,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ternary_norm_moe_checkpoint_lowers_and_routes_on_exact_norm24_q() {
+        let topo = StateTopology::D192_MOE_TEST;
+        let ck = synthetic_ternary_norm_moe_state_checkpoint(topo, 0x73a9);
+        assert_eq!(ck.router_kind_name(), "ternary_norm");
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        assert_eq!(lowered.router_kind_name(), "ternary_norm");
+
+        let mut state = lowered.zero_state();
+        let trace = lowered.forward(5, &mut state);
+        assert_eq!(trace.selected_experts.len(), topo.n_blocks);
+        // Block 0's router must have used the exact `block0_norm_act - 128`.
+        let q0: Vec<i16> = trace
+            .block0_norm_act
+            .iter()
+            .map(|&a| i16::from(a) - 128)
+            .collect();
+        let LoweredBlockFfn::Moe {
+            router: LoweredMoeRouter::TernaryNorm(r0),
+            ..
+        } = &lowered.block_ffns[0]
+        else {
+            panic!("block 0 must be TernaryNorm");
+        };
+        assert_eq!(trace.selected_experts[0], r0.route_q(&q0));
     }
 }

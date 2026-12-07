@@ -178,6 +178,22 @@ const HRAM_TMAC_H1: u8 = 0xA5;
 const HRAM_TMAC_H2: u8 = 0xA6;
 const HRAM_TMAC_LANE: u8 = 0xAB; // 1 byte: group lane cursor during tile LUT build
 const HRAM_TMAC_PAGE: u8 = 0xAC; // 1 byte: destination SRAM page cursor during tile LUT build
+// T-MAC FFN + shared-table `ternary_norm` router HRAM scratch (0xFF90..=0xFFAE).
+// Disjoint lifetime from the SramFull head epilogue (which runs after all FFN blocks).
+const HRAM_TMAC_ACT_LO: u8 = 0xA0; // 2 bytes: WRAM activation pointer into l.act
+const HRAM_TMAC_ACT_HI: u8 = 0xA1;
+const HRAM_TMAC_CNT: u8 = 0xA2; // 1 byte: group loop counter during FFN LUT build
+const HRAM_TMAC_FFN_OUT_LO: u8 = 0xA4; // 2 bytes: WRAM accumulator cursor into l.acc
+const HRAM_TMAC_FFN_OUT_HI: u8 = 0xA5;
+const HRAM_TMAC_FFN_PAGE: u8 = 0xA6; // 1 byte: logical group index j during FFN LUT build
+const HRAM_TMAC_BANK_LO: u8 = 0xA7; // 2 bytes: current 9-bit weight stream ROM bank
+const HRAM_TMAC_BANK_HI: u8 = 0xA8;
+const HRAM_TMAC_REM_LO: u8 = 0xA9; // 2 bytes: DJNZ row counter for T-MAC FFN tile
+const HRAM_TMAC_REM_HI: u8 = 0xAA;
+const HRAM_TMAC_BEST_LO: u8 = 0xAB; // 2 bytes: best signed i16 score in ternary_norm router
+const HRAM_TMAC_BEST_HI: u8 = 0xAC;
+const HRAM_TMAC_BEST_E: u8 = 0xAD; // 1 byte: best expert index in ternary_norm router
+const HRAM_TMAC_CUR_E: u8 = 0xAE; // 1 byte: current expert index in ternary_norm router
 const OEP_A: u16 = 0xC388; // 5 bytes out-epilogue product
 const XP2: u16 = 0xC390; // 2 bytes secondary pointer
 const YPTR: u16 = 0xC394; // 2 bytes y dump pointer
@@ -783,12 +799,11 @@ pub(crate) fn set_bank(asm: &mut ModelAsm, bank: u16) {
     a_to(asm, MBC5_ROMB1);
 }
 
-/// Initialize the cartridge storage selected by [`PagedHeadStorage`]. Call
-/// once from the driver's boot prologue, after interrupts are disabled and SP
-/// is established. The SRAM variant enables MBC5 RAM and explicitly selects
-/// RAM bank 0; the streamed variant emits no bytes.
-pub(crate) fn emit_paged_head_storage_init(asm: &mut ModelAsm, storage: PagedHeadStorage) {
-    if storage == PagedHeadStorage::SramFull {
+/// Enable MBC5 8 KiB SRAM (RAM bank 0) when the ROM uses cartridge SRAM
+/// (either `PagedHeadStorage::SramFull` or `WeightLowering::TmacPacked`).
+/// Emits no bytes when `enable` is false.
+pub(crate) fn emit_sram_init(asm: &mut ModelAsm, enable: bool) {
+    if enable {
         // MBC5 RAMG ($0000..=$1fff): $0a enables SRAM.
         ld_r_imm(asm, Reg8::A, 0x0A);
         a_to(asm, 0x0000);
@@ -2740,23 +2755,252 @@ fn emit_moe_router(asm: &mut ModelAsm, l: &StateWramLayout, moe: &MoePlan, rank:
     crate::asm_impl_model::emit_mul16(asm);
 }
 
-/// Assemble one block's self-contained router bank: the router code (entry
-/// `moe_setup` at CHUNK_ENTRY) followed by the `moe_disp` dispatch table and
-/// `moe_tables` fixed-point router tables. The code references those two data
-/// blocks by label, so this must be one assembly unit. Runs from the switchable
-/// 0x4000 window (mapped by the driver before the `call CHUNK_ENTRY`).
+/// Assemble one block's self-contained router bank for the legacy low-rank
+/// fixed-point router (`Rank2`): router code (entry `moe_setup` at CHUNK_ENTRY)
+/// followed by the `moe_disp` dispatch table (14 B/expert) and `moe_tables`.
 fn build_moe_router_bank(
     l: &StateWramLayout,
     moe: &MoePlan,
+    rank: usize,
     disp_data: &[u8],
     router_tables: &[u8],
 ) -> Result<Vec<u8>, ModelRomError> {
     let mut asm = ModelAsm::new(CHUNK_ENTRY);
-    emit_moe_router(&mut asm, l, moe, moe.rank);
+    emit_moe_router(&mut asm, l, moe, rank);
     asm.label("moe_disp");
     asm.bytes(disp_data.to_vec());
     asm.label("moe_tables");
     asm.bytes(router_tables.to_vec());
+    let (bytes, _labels) = asm.finish()?;
+    if bytes.len() > BANK_BYTES {
+        return Err(ModelRomError::ParamsBankOverflow { bytes: bytes.len() });
+    }
+    Ok(bytes)
+}
+
+/// Emit the unrolled primary-page (`P[0..g]`, `2 * rank3`) T-MAC dot product
+/// over `g` 4-trit groups from `[hli]` into signed i16 `BC`.
+///
+/// `P[j] = $A100 + 256*j` for `j = 0..=30`, `P[31] = l.lut_lo_page`.
+/// Preserves `$A000..$A0FF`. Clobbers `A, BC, DE`; advances `HL` by `g`.
+fn emit_tmac_primary_dot_body(asm: &mut ModelAsm, g: usize, p31_hi: u8) {
+    debug_assert!((1..=32).contains(&g));
+    // Group 0: seed BC directly from P[0] ($A100).
+    ld_r_imm(asm, Reg8::D, 0xA1);
+    asm.i(Instr::LdAFromReg16Addr {
+        src: Reg16Addr::Hli,
+    });
+    ld_rr(asm, Reg8::E, Reg8::A);
+    asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+    ld_rr(asm, Reg8::C, Reg8::A);
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::E),
+    });
+    asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+    ld_rr(asm, Reg8::B, Reg8::A);
+    for idx in 1..g {
+        if idx == 31 {
+            ld_r_imm(asm, Reg8::D, p31_hi);
+        } else {
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::D),
+            });
+        }
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        ld_rr(asm, Reg8::E, Reg8::A);
+        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        ld_rr(asm, Reg8::C, Reg8::A);
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(Reg8::E),
+        });
+        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Reg(Reg8::B),
+        });
+        ld_rr(asm, Reg8::B, Reg8::A);
+    }
+}
+
+/// Emit the unrolled suffix-page (`P[2*j] + 162 + rank3` lo, `P[2*j+1] + 162 + rank3` hi,
+/// with final pair `$BF00 / l.lut_lo_page`) T-MAC dot product over `suff` groups
+/// from `[hli]`, either seeding `BC` (`seed_bc = true`) or accumulating into `BC`.
+fn emit_tmac_suffix_dot_body(asm: &mut ModelAsm, suff: usize, p31_hi: u8, seed_bc: bool) {
+    debug_assert!((1..=16).contains(&suff));
+    ld_r_imm(asm, Reg8::D, 0xA1);
+    for j in 0..suff {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        ld_rr(asm, Reg8::E, Reg8::A);
+        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+        if j == 0 && seed_bc {
+            ld_rr(asm, Reg8::C, Reg8::A);
+        } else {
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+            ld_rr(asm, Reg8::C, Reg8::A);
+        }
+        if j == 15 {
+            // LD r, imm8 preserves Carry from ADD A, C.
+            ld_r_imm(asm, Reg8::D, p31_hi);
+        } else {
+            // INC r8 preserves Carry from ADD A, C.
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::D),
+            });
+        }
+        asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+        if j == 0 && seed_bc {
+            ld_rr(asm, Reg8::B, Reg8::A);
+        } else {
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+        }
+        if j + 1 < suff {
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::D),
+            });
+        }
+    }
+}
+
+/// Assemble one block's self-contained router bank for the shared-table
+/// `ternary_norm` router.
+///
+/// Caller contract: `norm24` and `tmac_build_up48` have ALREADY run for this
+/// block, so all `d_model / 4` group tables are resident in `P[0..31]` (primary
+/// bytes `0..=161` and suffix bytes `162..=242`). This routine scores all `E`
+/// experts via 48-byte (or `d_model/4`-byte) streams without modifying any LUT
+/// byte, selects the lowest `e` attaining strict `>` signed i16 max, writes
+/// `chosen` to [`S_EXPERT_SEL_ADDR`], and caches its 14-byte dispatch entry
+/// into [`RT_DISP`].
+fn build_moe_ternary_norm_router_bank(
+    l: &StateWramLayout,
+    moe: &MoePlan,
+    disp_data: &[u8],
+    router_stream: &[u8],
+) -> Result<Vec<u8>, ModelRomError> {
+    let n_groups = moe.d_model / 4;
+    let prim = n_groups.min(32);
+    let suff = n_groups.saturating_sub(32);
+    let p31_hi = (l.lut_lo_page >> 8) as u8;
+    let mut asm = ModelAsm::new(CHUNK_ENTRY);
+
+    asm.label("moe_setup");
+    asm.ld16_label(Reg16Data::HL, "moe_router_stream", 0);
+    asm.i(Instr::XorA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_CUR_E),
+    });
+
+    asm.label("rt_tn_loop");
+    emit_tmac_primary_dot_body(&mut asm, prim, p31_hi);
+    if suff > 0 {
+        emit_tmac_suffix_dot_body(&mut asm, suff, p31_hi, false);
+    }
+    // BC holds exact signed i16 score_e. Seed BEST from expert 0; replace only
+    // on strict signed `>` (compare hi^0x80, then lo unsigned).
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_CUR_E),
+    });
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::Z), "rt_tn_take");
+    ld_rr(&mut asm, Reg8::A, Reg8::B);
+    asm.i(Instr::XorA {
+        src: AluSrc8::Imm(0x80),
+    });
+    ld_rr(&mut asm, Reg8::D, Reg8::A); // D = B ^ 0x80
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BEST_HI),
+    });
+    asm.i(Instr::XorA {
+        src: AluSrc8::Imm(0x80),
+    });
+    asm.i(Instr::CpA {
+        src: AluSrc8::Reg(Reg8::D),
+    });
+    asm.jr(Some(Cond::C), "rt_tn_take"); // BEST_HI < B -> BC > BEST
+    asm.jr(Some(Cond::NZ), "rt_tn_keep"); // BEST_HI > B -> BC < BEST
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BEST_LO),
+    });
+    asm.i(Instr::CpA {
+        src: AluSrc8::Reg(Reg8::C),
+    });
+    asm.jr(Some(Cond::C), "rt_tn_take"); // BEST_LO < C -> BC > BEST strictly
+    asm.jr(None, "rt_tn_keep"); // tie or less -> keep lower index
+
+    asm.label("rt_tn_take");
+    ld_rr(&mut asm, Reg8::A, Reg8::C);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BEST_LO),
+    });
+    ld_rr(&mut asm, Reg8::A, Reg8::B);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BEST_HI),
+    });
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_CUR_E),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BEST_E),
+    });
+
+    asm.label("rt_tn_keep");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_CUR_E),
+    });
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_CUR_E),
+    });
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(moe.n_experts as u8),
+    });
+    asm.jp(Some(Cond::C), "rt_tn_loop");
+
+    // Publish EXPERT_SEL and copy RT_DISP[chosen] (14 bytes).
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BEST_E),
+    });
+    a_to(&mut asm, S_EXPERT_SEL_ADDR);
+    ld_rr(&mut asm, Reg8::B, Reg8::A);
+    asm.ld16_label(Reg16Data::HL, "moe_disp", 0);
+    ld16(&mut asm, Reg16Data::DE, MOE_DISP_ENTRY as u16);
+    asm.label("rt_tn_disp_mul");
+    ld_rr(&mut asm, Reg8::A, Reg8::B);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::Z), "rt_tn_disp_copy");
+    asm.i(Instr::AddHl { src: Reg16Data::DE });
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::B),
+    });
+    asm.jr(None, "rt_tn_disp_mul");
+    asm.label("rt_tn_disp_copy");
+    emit_copy_hl_to(&mut asm, RT_DISP, MOE_DISP_ENTRY);
+    asm.i(Instr::Ret { cond: None });
+
+    asm.label("moe_disp");
+    asm.bytes(disp_data.to_vec());
+    asm.label("moe_router_stream");
+    asm.bytes(router_stream.to_vec());
+
     let (bytes, _labels) = asm.finish()?;
     if bytes.len() > BANK_BYTES {
         return Err(ModelRomError::ParamsBankOverflow { bytes: bytes.len() });
@@ -2781,59 +3025,107 @@ fn build_isqrt_bank() -> Result<Vec<u8>, ModelRomError> {
 
 /// Bank-0 MoE dispatch routines. `moe_up`/`moe_down` run the selected expert's
 /// up/down matvec AND set up the following epilogue, all from the cached
-/// dispatch entry (14 bytes: up_bank, up_bc, up_scale, down_bank, down_bc,
-/// down_scale, scale_bank). First they program the matvec bank + `CHUNK_BANK` +
-/// `BC` (via `moe_mv_prog`) and `call` the V2 handler (narrow for up, wide for
-/// down); then they map the block's scale bank and load `DE` = the epilogue
-/// scale pointer. So the per-block driver is just `call moe_up; call up_ep16`
-/// (no inline bank-switch / scale-load code — that is what keeps the paged-vocab
-/// driver under the bank-0 budget for BOTH the one-token and multi-token ROMs).
-fn emit_moe_bank0_routines(asm: &mut ModelAsm) {
-    asm.label("moe_up");
-    ld16(asm, Reg16Data::HL, RT_DISP);
-    asm.call("moe_mv_prog"); // program + BC from up half (RT_DISP+0..4)
-    asm.call("matvec_v2");
-    // map scale bank (RT_DISP+12), DE := up_scale (RT_DISP+4)
-    a_from(asm, RT_DISP + 12);
-    a_to(asm, MBC5_ROMB0);
-    a_from(asm, RT_DISP + 13);
-    a_to(asm, MBC5_ROMB1);
-    emit_load_de(asm, RT_DISP + 4);
-    asm.i(Instr::Ret { cond: None });
+/// dispatch entry (14 bytes: up_bank, up_addr, up_scale, down_bank, down_addr,
+/// down_scale, scale_bank). Each expert carries its own `scale_bank` so
+/// multi-bank scale packing (`E = 15..=16` at d192/ff384) maps the right bank.
+fn emit_moe_bank0_routines(asm: &mut ModelAsm, lowering: WeightLowering) {
+    match lowering {
+        WeightLowering::V2Dispatch => {
+            asm.label("moe_up");
+            ld16(asm, Reg16Data::HL, RT_DISP);
+            asm.call("moe_mv_prog"); // program + BC from up half (RT_DISP+0..4)
+            asm.call("matvec_v2");
+            // map scale bank (RT_DISP+12), DE := up_scale (RT_DISP+4)
+            a_from(asm, RT_DISP + 12);
+            a_to(asm, MBC5_ROMB0);
+            a_from(asm, RT_DISP + 13);
+            a_to(asm, MBC5_ROMB1);
+            emit_load_de(asm, RT_DISP + 4);
+            asm.i(Instr::Ret { cond: None });
 
-    asm.label("moe_down");
-    ld16(asm, Reg16Data::HL, RT_DISP + 6);
-    asm.call("moe_mv_prog"); // program + BC from down half (RT_DISP+6..10)
-    asm.call("matvec_v2w");
-    a_from(asm, RT_DISP + 12);
-    a_to(asm, MBC5_ROMB0);
-    a_from(asm, RT_DISP + 13);
-    a_to(asm, MBC5_ROMB1);
-    emit_load_de(asm, RT_DISP + 10);
-    asm.i(Instr::Ret { cond: None });
+            asm.label("moe_down");
+            ld16(asm, Reg16Data::HL, RT_DISP + 6);
+            asm.call("moe_mv_prog"); // program + BC from down half (RT_DISP+6..10)
+            asm.call("matvec_v2w");
+            a_from(asm, RT_DISP + 12);
+            a_to(asm, MBC5_ROMB0);
+            a_from(asm, RT_DISP + 13);
+            a_to(asm, MBC5_ROMB1);
+            emit_load_de(asm, RT_DISP + 10);
+            asm.i(Instr::Ret { cond: None });
 
-    // moe_mv_prog: program MBC5 ROMB0/ROMB1 + CHUNK_BANK (bank at (HL),(HL+1))
-    // and BC (stream pointer at (HL+2),(HL+3)) from the 4-byte half at (HL).
-    asm.label("moe_mv_prog");
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    a_to(asm, MBC5_ROMB0);
-    a_to(asm, CHUNK_BANK);
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    a_to(asm, MBC5_ROMB1);
-    a_to(asm, CHUNK_BANK + 1);
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    ld_rr(asm, Reg8::C, Reg8::A);
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    ld_rr(asm, Reg8::B, Reg8::A);
-    asm.i(Instr::Ret { cond: None });
+            // moe_mv_prog: program MBC5 ROMB0/ROMB1 + CHUNK_BANK (bank at (HL),(HL+1))
+            // and BC (stream pointer at (HL+2),(HL+3)) from the 4-byte half at (HL).
+            asm.label("moe_mv_prog");
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            a_to(asm, MBC5_ROMB0);
+            a_to(asm, CHUNK_BANK);
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            a_to(asm, MBC5_ROMB1);
+            a_to(asm, CHUNK_BANK + 1);
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            ld_rr(asm, Reg8::C, Reg8::A);
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+            asm.i(Instr::Ret { cond: None });
+        }
+        WeightLowering::TmacPacked => {
+            asm.label("moe_up");
+            ld16(asm, Reg16Data::HL, RT_DISP);
+            asm.call("moe_tmac_prog");
+            asm.call("tmac_up");
+            a_from(asm, RT_DISP + 12);
+            a_to(asm, MBC5_ROMB0);
+            a_from(asm, RT_DISP + 13);
+            a_to(asm, MBC5_ROMB1);
+            emit_load_de(asm, RT_DISP + 4);
+            asm.i(Instr::Ret { cond: None });
+
+            asm.label("moe_down");
+            ld16(asm, Reg16Data::HL, RT_DISP + 6);
+            asm.call("moe_tmac_prog");
+            asm.call("tmac_down");
+            a_from(asm, RT_DISP + 12);
+            a_to(asm, MBC5_ROMB0);
+            a_from(asm, RT_DISP + 13);
+            a_to(asm, MBC5_ROMB1);
+            emit_load_de(asm, RT_DISP + 10);
+            asm.i(Instr::Ret { cond: None });
+
+            // moe_tmac_prog: program MBC5 ROMB0/ROMB1 + HRAM_TMAC_BANK from (HL..+2)
+            // and load HL := u16 LE at (HL+2..+4).
+            asm.label("moe_tmac_prog");
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_BANK_LO),
+            });
+            a_to(asm, MBC5_ROMB0);
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_BANK_HI),
+            });
+            a_to(asm, MBC5_ROMB1);
+            asm.i(Instr::LdAFromReg16Addr {
+                src: Reg16Addr::Hli,
+            });
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::H });
+            ld_rr(asm, Reg8::L, Reg8::A);
+            asm.i(Instr::Ret { cond: None });
+        }
+        WeightLowering::V3 => unreachable!("MoE does not use V3 lowering"),
+    }
 }
 
 /// `up_ep16`: DE = scale-table pointer; ROWCNT2 preset to the row count
@@ -3952,6 +4244,505 @@ fn build_tmac_lut_bank(
         }
     }
     asm.i(Instr::Ret { cond: None });
+
+    let (bytes, _labels) = asm.finish()?;
+    if bytes.len() > BANK_BYTES {
+        return Err(ModelRomError::ParamsBankOverflow { bytes: bytes.len() });
+    }
+    Ok(bytes)
+}
+
+/// Build the 81-entry `rank_3([d0, d1, d2, d3])` lookup table indexed by
+/// `d0 + 3*d1 + 9*d2 + 27*d3` from [`gray_order(3, 4)`].
+pub(crate) fn gray_rank_base3_lut() -> [u8; 81] {
+    let gray = gray_order(3, 4);
+    debug_assert_eq!(gray.len(), 81);
+    let mut rank3 = [0u8; 81];
+    for (rank, tuple) in gray.iter().enumerate() {
+        let key = usize::from(tuple[0])
+            + 3 * usize::from(tuple[1])
+            + 9 * usize::from(tuple[2])
+            + 27 * usize::from(tuple[3]);
+        rank3[key] = rank as u8;
+    }
+    rank3
+}
+
+/// Encode four ternary weights in `{-1, 0, 1}` as their `gray_order(3, 4)` rank
+/// in `0..=80`.
+fn encode_tmac_trit4(trits: &[i8], rank3: &[u8; 81]) -> u8 {
+    debug_assert_eq!(trits.len(), 4);
+    let d0 = (trits[0] + 1) as usize;
+    let d1 = (trits[1] + 1) as usize;
+    let d2 = (trits[2] + 1) as usize;
+    let d3 = (trits[3] + 1) as usize;
+    debug_assert!(d0 < 3 && d1 < 3 && d2 < 3 && d3 < 3);
+    rank3[d0 + 3 * d1 + 9 * d2 + 27 * d3]
+}
+
+/// Partition `n_groups` 4-trit groups into primary-page tiles of at most 32
+/// groups (e.g. `96 -> [32, 32, 32]`).
+fn split_tmac_down_tiles(n_groups: usize) -> Vec<usize> {
+    let mut tiles = Vec::new();
+    let mut rem = n_groups;
+    while rem > 0 {
+        let take = rem.min(32);
+        tiles.push(take);
+        rem -= take;
+    }
+    tiles
+}
+
+/// Contiguous whole-row ROM bank packer for [`WeightLowering::TmacPacked`].
+///
+/// Every packed tile row (`1..=32` bytes) lies strictly within one 16 KiB ROM
+/// bank (`$4000..$7FFF`), so the 13-M-cycle inner dot loop never crosses a bank
+/// boundary mid-row.
+struct TmacBankPacker {
+    banks: Vec<Vec<u8>>,
+}
+
+impl TmacBankPacker {
+    fn new() -> Self {
+        Self {
+            banks: vec![Vec::with_capacity(BANK_BYTES)],
+        }
+    }
+
+    fn begin_layer(&mut self, first_row_bytes: usize, wide: bool) -> V2MatvecPlacement {
+        debug_assert!((1..=32).contains(&first_row_bytes));
+        if self.banks.last().unwrap().len() + first_row_bytes > BANK_BYTES {
+            self.banks.push(Vec::with_capacity(BANK_BYTES));
+        }
+        let start_bank = self.banks.len() as u16; // weight banks start at bank 1
+        let start_offset = self.banks.last().unwrap().len() as u16;
+        V2MatvecPlacement {
+            start_bank,
+            start_offset,
+            wide,
+        }
+    }
+
+    fn push_row(&mut self, row: &[u8]) {
+        debug_assert!((1..=32).contains(&row.len()));
+        if self.banks.last().unwrap().len() + row.len() > BANK_BYTES {
+            self.banks.push(Vec::with_capacity(BANK_BYTES));
+        }
+        self.banks.last_mut().unwrap().extend_from_slice(row);
+    }
+
+    fn finish(mut self) -> Vec<Vec<u8>> {
+        if self.banks.last().is_some_and(Vec::is_empty) {
+            self.banks.pop();
+        }
+        self.banks
+    }
+}
+
+/// Pack an `in_dim -> out_dim` ternary layer with `in_dim <= 192` (at most 48
+/// groups: up to 32 primary groups + up to 16 suffix groups) into `packer`.
+fn pack_tmac_up_layer(
+    packer: &mut TmacBankPacker,
+    layer: &crate::model_ref::TernaryLayer,
+    rank3: &[u8; 81],
+) -> V2MatvecPlacement {
+    let n_groups = layer.cols() / 4;
+    let prim = n_groups.min(32);
+    let suff = n_groups.saturating_sub(32);
+    debug_assert!(prim >= 1 && suff <= 16);
+    let placement = packer.begin_layer(prim, false);
+    let mut row_buf = vec![0u8; prim];
+    for r in 0..layer.rows() {
+        let row = layer.row(r);
+        for (g, dst) in row_buf.iter_mut().enumerate() {
+            *dst = 2 * encode_tmac_trit4(&row[4 * g..4 * g + 4], rank3);
+        }
+        packer.push_row(&row_buf);
+    }
+    if suff > 0 {
+        let mut suff_buf = vec![0u8; suff];
+        for r in 0..layer.rows() {
+            let row = layer.row(r);
+            for (j, dst) in suff_buf.iter_mut().enumerate() {
+                let g = 32 + j;
+                *dst = 162 + encode_tmac_trit4(&row[4 * g..4 * g + 4], rank3);
+            }
+            packer.push_row(&suff_buf);
+        }
+    }
+    placement
+}
+
+/// Pack a `down` ternary layer (`d_ff -> d_model`) as primary-page tiles of at
+/// most 32 groups into `packer`.
+fn pack_tmac_down_layer(
+    packer: &mut TmacBankPacker,
+    layer: &crate::model_ref::TernaryLayer,
+    wide: bool,
+    rank3: &[u8; 81],
+) -> V2MatvecPlacement {
+    let tiles = split_tmac_down_tiles(layer.cols() / 4);
+    let placement = packer.begin_layer(tiles[0], wide);
+    let mut group_base = 0usize;
+    for g_cnt in tiles {
+        let mut row_buf = vec![0u8; g_cnt];
+        for r in 0..layer.rows() {
+            let row = layer.row(r);
+            for (j, dst) in row_buf.iter_mut().enumerate() {
+                let g = group_base + j;
+                *dst = 2 * encode_tmac_trit4(&row[4 * g..4 * g + 4], rank3);
+            }
+            packer.push_row(&row_buf);
+        }
+        group_base += g_cnt;
+    }
+    placement
+}
+
+/// Pack a `ternary_norm` router weight matrix (`[n_experts, d_model]`) into
+/// `n_experts * (d_model / 4)` bytes: for each expert, `min(n_groups, 32)`
+/// primary indices (`2 * rank3`) followed by `n_groups.saturating_sub(32)`
+/// suffix indices (`162 + rank3`).
+fn pack_tmac_ternary_norm_router(
+    w_tern: &[i8],
+    n_experts: usize,
+    d_model: usize,
+    rank3: &[u8; 81],
+) -> Vec<u8> {
+    let n_groups = d_model / 4;
+    let prim = n_groups.min(32);
+    let suff = n_groups.saturating_sub(32);
+    let mut out = Vec::with_capacity(n_experts * n_groups);
+    for e in 0..n_experts {
+        let row = &w_tern[e * d_model..(e + 1) * d_model];
+        for g in 0..prim {
+            out.push(2 * encode_tmac_trit4(&row[4 * g..4 * g + 4], rank3));
+        }
+        for j in 0..suff {
+            let g = 32 + j;
+            out.push(162 + encode_tmac_trit4(&row[4 * g..4 * g + 4], rank3));
+        }
+    }
+    out
+}
+
+/// Build the switchable ROM bank holding the unrolled `gray_order(3, 4)` SRAM
+/// LUT builders for [`WeightLowering::TmacPacked`].
+///
+/// Entry points:
+/// - `CHUNK_ENTRY + 0`: `jp tmac_build_primary` (`HL` = activation ptr, `A` =
+///   group count in `1..=32`). Builds 162-byte interleaved i16 LE primary LUTs
+///   at `P[0..count]` (`$A100..$BF00`, with `P[31] = l_lut_lo_page`), preserving
+///   the `$A000..$A0FF` harness reservation.
+/// - `CHUNK_ENTRY + 3`: `jp tmac_build_up48` (no args). Builds all `d_model / 4`
+///   group LUTs from `l_act`: first `min(n_groups, 32)` primary LUTs, then
+///   `n_groups.saturating_sub(32)` suffix LUTs stored split across
+///   `(P[2*j] + 162, P[2*j+1] + 162)` (final pair `$BF00 / l_lut_lo_page`).
+fn build_tmac_ffn_lut_bank(
+    d_model: usize,
+    l_act: u16,
+    l_lut_lo_page: u16,
+) -> Result<Vec<u8>, ModelRomError> {
+    debug_assert_eq!(l_lut_lo_page & 0xFF, 0, "lut_lo_page page-aligned");
+    let p31_hi = (l_lut_lo_page >> 8) as u8;
+    let n_groups = d_model / 4;
+    let prim = n_groups.min(32);
+    let suff = n_groups.saturating_sub(32);
+    let mut asm = ModelAsm::new(CHUNK_ENTRY);
+
+    // Fixed jump table: +0 = tmac_build_primary, +3 = tmac_build_up48.
+    asm.jp(None, "tmac_build_primary");
+    asm.jp(None, "tmac_build_up48");
+
+    // --- tmac_build_primary (HL = act ptr, A = count in 1..=32) ---
+    asm.label("tmac_build_primary");
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_CNT),
+    });
+    ld_rr(&mut asm, Reg8::A, Reg8::L);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ACT_LO),
+    });
+    ld_rr(&mut asm, Reg8::A, Reg8::H);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ACT_HI),
+    });
+    ld_r_imm(&mut asm, Reg8::A, 0xA1);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_PAGE),
+    });
+
+    asm.label("tmac_bp_loop");
+    asm.call("tmac_load_4q");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_PAGE),
+    });
+    ld_rr(&mut asm, Reg8::H, Reg8::A);
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(0xC0),
+    });
+    asm.jr(Some(Cond::NZ), "tmac_bp_nop31");
+    ld_r_imm(&mut asm, Reg8::A, p31_hi);
+    asm.label("tmac_bp_nop31");
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_PAGE),
+    });
+    asm.call("tmac_build_t3_primary_group");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_CNT),
+    });
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_CNT),
+    });
+    asm.jp(Some(Cond::NZ), "tmac_bp_loop");
+    asm.i(Instr::Ret { cond: None });
+
+    // --- tmac_build_up48 (builds all d_model / 4 groups from l_act) ---
+    asm.label("tmac_build_up48");
+    ld16(&mut asm, Reg16Data::HL, l_act);
+    ld_r_imm(&mut asm, Reg8::A, prim as u8);
+    asm.call("tmac_build_primary");
+    if suff > 0 {
+        // HRAM_TMAC_ACT now points to l_act + 128.
+        ld_r_imm(&mut asm, Reg8::A, 0xA1);
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_FFN_PAGE),
+        });
+        ld_r_imm(&mut asm, Reg8::A, suff as u8);
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_CNT),
+        });
+        asm.label("tmac_bs_loop");
+        asm.call("tmac_load_4q");
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_FFN_PAGE),
+        });
+        ld_rr(&mut asm, Reg8::H, Reg8::A);
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(Reg8::A),
+        });
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(0xC0),
+        });
+        asm.jr(Some(Cond::NZ), "tmac_bs_nop31");
+        ld_r_imm(&mut asm, Reg8::A, p31_hi);
+        asm.label("tmac_bs_nop31");
+        ld_rr(&mut asm, Reg8::D, Reg8::A);
+        ld_rr(&mut asm, Reg8::A, Reg8::H);
+        asm.i(Instr::AddA {
+            src: AluSrc8::Imm(2),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_FFN_PAGE),
+        });
+        asm.call("tmac_build_t3_suffix_group");
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_CNT),
+        });
+        asm.i(Instr::Dec8 {
+            dst: IncDec8Target::Reg(Reg8::A),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_CNT),
+        });
+        asm.jp(Some(Cond::NZ), "tmac_bs_loop");
+    }
+    asm.i(Instr::Ret { cond: None });
+
+    // --- tmac_load_4q: read 4 u8 acts from [HRAM_TMAC_ACT], advance by 4,
+    // store (+q_i, -q_i) as exact sign-extended i16 LE into HRAM_TMAC_Q..+15.
+    asm.label("tmac_load_4q");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_ACT_LO),
+    });
+    ld_rr(&mut asm, Reg8::L, Reg8::A);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_ACT_HI),
+    });
+    ld_rr(&mut asm, Reg8::H, Reg8::A);
+    for i in 0..4u8 {
+        let off_pos = HRAM_TMAC_Q + 4 * i;
+        let off_neg = off_pos + 2;
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        asm.i(Instr::SubA {
+            src: AluSrc8::Imm(128),
+        });
+        // +q_i (sign-extended i16 LE)
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_pos),
+        });
+        ld_rr(&mut asm, Reg8::B, Reg8::A);
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::A),
+        });
+        asm.i(Instr::SbcA {
+            src: AluSrc8::Reg(Reg8::A),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_pos + 1),
+        });
+        // -q_i = 0 - sx16(q_i) (exact even for act=0 -> q=-128 -> -q=+128)
+        ld_rr(&mut asm, Reg8::C, Reg8::A);
+        asm.i(Instr::XorA {
+            src: AluSrc8::Reg(Reg8::A),
+        });
+        asm.i(Instr::SubA {
+            src: AluSrc8::Reg(Reg8::B),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_neg),
+        });
+        ld_r_imm(&mut asm, Reg8::A, 0);
+        asm.i(Instr::SbcA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(off_neg + 1),
+        });
+    }
+    ld_rr(&mut asm, Reg8::A, Reg8::L);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ACT_LO),
+    });
+    ld_rr(&mut asm, Reg8::A, Reg8::H);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_ACT_HI),
+    });
+    asm.i(Instr::Ret { cond: None });
+
+    let gray = gray_order(3, 4);
+    let mut steps = Vec::with_capacity(80);
+    for k in 1..81usize {
+        let mut changed = None;
+        for (coord, (&cur, &prev)) in gray[k].iter().zip(gray[k - 1].iter()).enumerate() {
+            let diff = cur as i8 - prev as i8;
+            if diff != 0 {
+                debug_assert!(changed.is_none());
+                debug_assert!(diff == 1 || diff == -1);
+                changed = Some((coord as u8, diff));
+            }
+        }
+        steps.push(changed.expect("Gray step changes one coordinate"));
+    }
+
+    // Helper: seed BC = (-q0) + (-q1) + (-q2) + (-q3) for Gray entry 0 = [-1,-1,-1,-1].
+    let emit_seed_neg_sum = |asm: &mut ModelAsm| {
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_Q + 2),
+        });
+        ld_rr(asm, Reg8::C, Reg8::A);
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_Q + 3),
+        });
+        ld_rr(asm, Reg8::B, Reg8::A);
+        for i in 1..4u8 {
+            asm.i(Instr::LdAFromHighDirect {
+                offset: HighDirectOffset::new(HRAM_TMAC_Q + 4 * i + 2),
+            });
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+            ld_rr(asm, Reg8::C, Reg8::A);
+            asm.i(Instr::LdAFromHighDirect {
+                offset: HighDirectOffset::new(HRAM_TMAC_Q + 4 * i + 3),
+            });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+        }
+    };
+
+    // --- tmac_build_t3_primary_group (H = page_hi, writes 162 interleaved LE bytes) ---
+    asm.label("tmac_build_t3_primary_group");
+    emit_seed_neg_sum(&mut asm);
+    ld_r_imm(&mut asm, Reg8::L, 0);
+    ld_rr(&mut asm, Reg8::A, Reg8::C);
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    ld_rr(&mut asm, Reg8::A, Reg8::B);
+    asm.i(Instr::LdReg16AddrFromA {
+        dst: Reg16Addr::Hli,
+    });
+    for &(coord, diff) in &steps {
+        let off_lo = HRAM_TMAC_Q + 4 * coord + if diff < 0 { 2 } else { 0 };
+        let off_hi = off_lo + 1;
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(off_lo),
+        });
+        asm.i(Instr::AddA {
+            src: AluSrc8::Reg(Reg8::C),
+        });
+        ld_rr(&mut asm, Reg8::C, Reg8::A);
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(off_hi),
+        });
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Reg(Reg8::B),
+        });
+        ld_rr(&mut asm, Reg8::B, Reg8::A);
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+    }
+    asm.i(Instr::Ret { cond: None });
+
+    // --- tmac_build_t3_suffix_group (H = lo_page, D = hi_page, offsets 162..=242) ---
+    if suff > 0 {
+        asm.label("tmac_build_t3_suffix_group");
+        emit_seed_neg_sum(&mut asm);
+        ld_r_imm(&mut asm, Reg8::L, 162);
+        ld_r_imm(&mut asm, Reg8::E, 162);
+        ld_rr(&mut asm, Reg8::A, Reg8::C);
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+        ld_rr(&mut asm, Reg8::A, Reg8::B);
+        asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(Reg8::E),
+        });
+        for (idx, &(coord, diff)) in steps.iter().enumerate() {
+            let off_lo = HRAM_TMAC_Q + 4 * coord + if diff < 0 { 2 } else { 0 };
+            let off_hi = off_lo + 1;
+            asm.i(Instr::LdAFromHighDirect {
+                offset: HighDirectOffset::new(off_lo),
+            });
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+            ld_rr(&mut asm, Reg8::C, Reg8::A);
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
+            asm.i(Instr::LdAFromHighDirect {
+                offset: HighDirectOffset::new(off_hi),
+            });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            ld_rr(&mut asm, Reg8::B, Reg8::A);
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            if idx + 1 < steps.len() {
+                asm.i(Instr::Inc8 {
+                    dst: IncDec8Target::Reg(Reg8::E),
+                });
+            }
+        }
+        asm.i(Instr::Ret { cond: None });
+    }
 
     let (bytes, _labels) = asm.finish()?;
     if bytes.len() > BANK_BYTES {
@@ -5688,8 +6479,11 @@ pub(crate) struct ParamsBlob {
 /// (~6.6 B/weight), one matvec per bank chunk. `V2Dispatch` packs each weight
 /// as a base-81 dispatch index (~0.25 B/weight, ~26x denser) walked by a
 /// shared bank-0 handler, laying the packed streams contiguously across banks.
-/// Both are byte-exact against the canonical integer evaluator; see
-/// `docs/design/v2-dispatch-stateful.md`.
+/// `TmacPacked` packs 4-trit tuples into `gray_order(3, 4)` table-lookup bytes
+/// (~0.25 B/weight) evaluated against SRAM/WRAM LUTs (`P[0..=30] = $A100..$BF00`,
+/// `P[31] = l.lut_lo_page`), preserving `$A000..$A0FF` and delivering ~3x faster
+/// MoE FFN execution than `V2Dispatch` while staying bit-exact against the
+/// canonical integer evaluator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WeightLowering {
     /// Weights-as-code, straight-line add/sub (the deployable default).
@@ -5697,44 +6491,62 @@ pub enum WeightLowering {
     V3,
     /// Weights-as-data, threaded base-81 dispatch (dense; opt-in).
     V2Dispatch,
+    /// Weights-as-data, Gray-order 4-trit T-MAC table lookup (fast MoE/dense).
+    TmacPacked,
 }
 
-/// One V2 matvec's placement in the packed weight banks.
+/// One V2/T-MAC matvec's placement in the packed weight banks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct V2MatvecPlacement {
     /// 9-bit start bank of this matvec's stream.
     pub(crate) start_bank: u16,
     /// Byte offset of the stream start within `start_bank` (0..BANK_BYTES).
     pub(crate) start_offset: u16,
-    /// True when this matvec uses the wide (i24) segment sentinels.
+    /// True when this matvec uses the wide (i24) accumulator path.
     pub(crate) wide: bool,
 }
 
+/// Per-block MoE router payloads carried by [`MoePlan`].
+pub(crate) enum MoeRouterData {
+    /// Legacy rank-2 MLP fixed-point router (`FixedRouter::param_bytes` per block).
+    Rank2 { rank: usize, params: Vec<Vec<u8>> },
+    /// Shared-table `ternary_norm` router (`E * (d_model / 4)` packed T-MAC
+    /// stream bytes per block).
+    TernaryNorm { streams: Vec<Vec<u8>> },
+}
+
 /// Per-block MoE dispatch plan (deploy step 4). Present only when the topology
-/// is MoE (`n_experts > 1`). For a MoE model the V2 stream enumeration is
+/// is MoE (`n_experts > 1`). For a MoE model the packed stream enumeration is
 /// `state_in`, then per block `for e in 0..n_experts { up_e, down_e }`, so the
 /// linear `v2_placements` order is deterministic but the forward body dispatches
 /// to `expert_placements[block][EXPERT_SEL]` at runtime instead of consuming the
 /// linear stream. The dense (`Dense`/`n_experts == 1`) path never builds a
 /// `MoePlan`, so it is byte-identical to the pre-MoE ROM.
 pub(crate) struct MoePlan {
-    /// ROM bank holding each block's fixed-point router tables (win_q, bin_q,
-    /// wout_q, bout_q, little-endian at CHUNK_ENTRY).
+    /// ROM bank holding each block's self-contained router code + dispatch
+    /// table + router weights/tables (entered at `CHUNK_ENTRY`).
     pub(crate) router_bank: Vec<usize>,
-    /// ROM bank holding each block's concatenated expert up/down scale tables.
+    /// ROM banks holding concatenated expert up/down scale tables (one or more
+    /// banks per block; each expert's 14-byte dispatch entry stores its exact
+    /// `scale_bank`).
     pub(crate) scale_bank: Vec<usize>,
-    /// Per-block dispatch-table bytes (`n_experts * 12`), appended after the
+    /// Per-block dispatch-table bytes (`n_experts * 14`), appended after the
     /// router code in each router bank at label `moe_disp`.
     pub(crate) disp_data: Vec<Vec<u8>>,
-    /// Per-block fixed-point router table bytes (`FixedRouter::param_bytes`),
-    /// appended at label `moe_tables`.
-    pub(crate) router_params: Vec<Vec<u8>>,
+    /// Per-block router payload (rank-2 fixed tables or packed `ternary_norm`
+    /// stream).
+    pub(crate) router_data: MoeRouterData,
     /// Raw scale-table bank payloads (bank order matches `scale_bank`).
     pub(crate) scale_bank_data: Vec<Vec<u8>>,
-    /// Router shape (uniform across blocks): rank, n_experts, d_model.
-    pub(crate) rank: usize,
+    /// Router shape (uniform across blocks): n_experts, d_model.
     pub(crate) n_experts: usize,
     pub(crate) d_model: usize,
+}
+
+impl MoePlan {
+    pub(crate) fn is_ternary_norm(&self) -> bool {
+        matches!(self.router_data, MoeRouterData::TernaryNorm { .. })
+    }
 }
 
 /// Weight-chunk plan and bank numbering shared by every stateful ROM
@@ -5742,16 +6554,17 @@ pub(crate) struct MoePlan {
 pub(crate) struct StateRomPlan {
     pub(crate) lowering: WeightLowering,
     /// Wide-vocabulary head storage. Single-page and all legacy builders use
-    /// `WramStreamed`; the production dense subword demo opts into `SramFull`.
+    /// `WramStreamed`; production subword builds opt into `SramFull`.
     pub(crate) paged_head_storage: PagedHeadStorage,
     pub(crate) layout: StateWramLayout,
     /// V3 weight code: one `Vec<u8>` chunk per bank, grouped per matvec. Empty
-    /// under `V2Dispatch`.
+    /// under `V2Dispatch` and `TmacPacked`.
     pub(crate) per_matvec_chunks: Vec<Vec<Vec<u8>>>,
-    /// V2 packed weight banks (each up to `BANK_BYTES`), laid contiguously.
-    /// Empty under `V3`.
+    /// V2 or T-MAC packed weight banks (each up to `BANK_BYTES`), laid
+    /// contiguously. Empty under `V3`.
     pub(crate) v2_weight_banks: Vec<Vec<u8>>,
-    /// V2 per-matvec placement, in forward-pass call order. Empty under `V3`.
+    /// V2 or T-MAC per-matvec placement, in forward-pass call order. Empty
+    /// under `V3`.
     pub(crate) v2_placements: Vec<V2MatvecPlacement>,
     pub(crate) weight_chunk_count: usize,
     pub(crate) weight_code_bytes: usize,
@@ -5781,13 +6594,16 @@ pub(crate) struct StateRomPlan {
     pub(crate) tmac_head: Option<TmacHeadPlan>,
     /// MoE dispatch plan (`Some` only for a MoE topology, `n_experts > 1`).
     pub(crate) moe: Option<MoePlan>,
+    /// Dedicated switchable ROM bank holding the unrolled `gray_order(3, 4)`
+    /// FFN LUT builders (`Some` iff `lowering == WeightLowering::TmacPacked`).
+    pub(crate) tmac_ffn_lut_bank: Option<usize>,
     /// When `Some(bank)`, the fully-unrolled `isqrt48` numeric routine is
     /// relocated out of the bank-0 driver into this dedicated switchable bank
     /// (entered at [`CHUNK_ENTRY`]), and `norm24` reaches it via a
     /// bank-switch + `call CHUNK_ENTRY` instead of a bank-0 `call isqrt48`.
-    /// Set by the bank-0-tight subword demo and by Paged V2 model ROMs (whose
-    /// direct-handler table has the same pressure). All other ROMs keep `None`,
-    /// so their driver bytes and bank numbering remain unchanged.
+    /// Set by the bank-0-tight subword demo and by V2/T-MAC model ROMs. All
+    /// other ROMs keep `None`, so their driver bytes and bank numbering remain
+    /// unchanged.
     pub(crate) isqrt_bank: Option<usize>,
     /// Total banks including `extra_banks` appended after the head banks.
     pub(crate) bank_count: usize,
@@ -5799,6 +6615,13 @@ pub(crate) struct StateRomPlan {
 }
 
 impl StateRomPlan {
+    /// True when the ROM uses cartridge SRAM (`$A100..$BFFF`) for either
+    /// [`PagedHeadStorage::SramFull`] or [`WeightLowering::TmacPacked`].
+    pub(crate) fn uses_sram(&self) -> bool {
+        self.paged_head_storage == PagedHeadStorage::SramFull
+            || self.lowering == WeightLowering::TmacPacked
+    }
+
     /// Total ROM banks occupied by the head tables (and T-MAC LUT builder bank,
     /// when `SramFull`).
     pub(crate) fn head_bank_count(&self) -> usize {
@@ -5811,12 +6634,16 @@ impl StateRomPlan {
 
     /// Bank number of the first caller-owned `extra_banks` bank (the ones passed
     /// as `extra_bank_payloads` to [`assemble_state_rom`]), i.e. immediately
-    /// after the weight/params/state/emb/head banks and any MoE router/scale
-    /// banks. Mirrors the `extras_bank0` computation in `assemble_state_rom`.
+    /// after the weight/params/state/emb/head banks and any MoE router/scale,
+    /// T-MAC FFN LUT, or relocated `isqrt48` banks. Mirrors the `extras_bank0`
+    /// computation in `assemble_state_rom`.
     pub(crate) fn extras_bank0(&self) -> usize {
         let mut b = self.head_bank0 + self.head_bank_count();
         if let Some(moe) = &self.moe {
             b += moe.router_bank.len() + moe.scale_bank.len();
+        }
+        if self.tmac_ffn_lut_bank.is_some() {
+            b += 1;
         }
         if self.isqrt_bank.is_some() {
             b += 1;
@@ -5938,13 +6765,21 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
     }
     let precompute_state_in = !l.dumps_enabled && (3 * t.d_model + 2 * t.state_slots <= emb_stride);
 
-    // Both lowerings enumerate matvecs in the same forward-pass order:
+    // All lowerings enumerate matvecs in the same forward-pass order:
     // optional state_in (when not precomputed in the embedding padding), then
-    // (up, down) per block.
+    // (up, down) per block (or per expert under MoE).
     let mut per_matvec_chunks: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut v2_streams: Vec<(Vec<u8>, bool)> = Vec::new();
+    let mut v2_weight_banks: Vec<Vec<u8>> = Vec::new();
+    let mut v2_placements: Vec<V2MatvecPlacement> = Vec::new();
     match lowering {
         WeightLowering::V3 => {
+            if t.is_moe() {
+                return Err(ModelRomError::UnsupportedTopology {
+                    detail: "MoE topology requires V2Dispatch or TmacPacked weight lowering"
+                        .to_string(),
+                });
+            }
             if !precompute_state_in {
                 per_matvec_chunks.push(build_matvec_chunks_at(&model.state_in, l.act, l.acc)?);
             }
@@ -6010,35 +6845,84 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
                     }
                 }
             }
-        }
-    }
-
-    // Pack V2 streams contiguously into weight banks and record each matvec's
-    // (start_bank, start_offset). Weight banks are numbered 1..=weight_banks.
-    let mut v2_weight_banks: Vec<Vec<u8>> = Vec::new();
-    let mut v2_placements: Vec<V2MatvecPlacement> = Vec::new();
-    if lowering == WeightLowering::V2Dispatch {
-        v2_weight_banks.push(Vec::with_capacity(BANK_BYTES));
-        for (stream, wide) in &v2_streams {
-            let start_bank = 1 + v2_weight_banks.len() as u16 - 1;
-            let start_offset = v2_weight_banks.last().unwrap().len() as u16;
-            v2_placements.push(V2MatvecPlacement {
-                start_bank,
-                start_offset,
-                wide: *wide,
-            });
-            for &byte in stream {
-                if v2_weight_banks.last().unwrap().len() == BANK_BYTES {
-                    v2_weight_banks.push(Vec::with_capacity(BANK_BYTES));
+            // Pack V2 streams contiguously into weight banks and record each
+            // matvec's (start_bank, start_offset). Weight banks start at bank 1.
+            v2_weight_banks.push(Vec::with_capacity(BANK_BYTES));
+            for (stream, wide) in &v2_streams {
+                let start_bank = 1 + v2_weight_banks.len() as u16 - 1;
+                let start_offset = v2_weight_banks.last().unwrap().len() as u16;
+                v2_placements.push(V2MatvecPlacement {
+                    start_bank,
+                    start_offset,
+                    wide: *wide,
+                });
+                for &byte in stream {
+                    if v2_weight_banks.last().unwrap().len() == BANK_BYTES {
+                        v2_weight_banks.push(Vec::with_capacity(BANK_BYTES));
+                    }
+                    v2_weight_banks.last_mut().unwrap().push(byte);
                 }
-                v2_weight_banks.last_mut().unwrap().push(byte);
+            }
+            if v2_weight_banks.last().is_some_and(Vec::is_empty) {
+                v2_weight_banks.pop();
             }
         }
-        // Drop a trailing empty bank if the last stream ended exactly on a
-        // bank boundary (the loop only allocates the next bank lazily, so this
-        // is defensive).
-        if v2_weight_banks.last().is_some_and(Vec::is_empty) {
-            v2_weight_banks.pop();
+        WeightLowering::TmacPacked => {
+            if t.d_model == 0
+                || !t.d_model.is_multiple_of(4)
+                || t.d_model > 192
+                || t.d_ff == 0
+                || !t.d_ff.is_multiple_of(4)
+            {
+                return Err(ModelRomError::UnsupportedTopology {
+                    detail: format!(
+                        "TmacPacked requires 0 < d_model <= 192 (mult of 4) and d_ff > 0 (mult of 4), got d_model={} d_ff={}",
+                        t.d_model, t.d_ff
+                    ),
+                });
+            }
+            let rank3 = gray_rank_base3_lut();
+            let mut packer = TmacBankPacker::new();
+            let wide_down = model.down_width == AccWidth::I24;
+            if !precompute_state_in {
+                v2_placements.push(pack_tmac_up_layer(
+                    &mut packer,
+                    &model.state_in.layer,
+                    &rank3,
+                ));
+            }
+            if t.is_moe() {
+                for block in &model.block_ffns {
+                    let experts = match block {
+                        crate::state_model_ref::LoweredBlockFfn::Moe { experts, .. } => experts,
+                        crate::state_model_ref::LoweredBlockFfn::Dense { .. } => {
+                            return Err(ModelRomError::UnsupportedTopology {
+                                detail: "MoE topology has a Dense lowered block".to_string(),
+                            });
+                        }
+                    };
+                    for (up, down) in experts {
+                        v2_placements.push(pack_tmac_up_layer(&mut packer, &up.layer, &rank3));
+                        v2_placements.push(pack_tmac_down_layer(
+                            &mut packer,
+                            &down.layer,
+                            wide_down,
+                            &rank3,
+                        ));
+                    }
+                }
+            } else {
+                for (up, down) in &model.blocks {
+                    v2_placements.push(pack_tmac_up_layer(&mut packer, &up.layer, &rank3));
+                    v2_placements.push(pack_tmac_down_layer(
+                        &mut packer,
+                        &down.layer,
+                        wide_down,
+                        &rank3,
+                    ));
+                }
+            }
+            v2_weight_banks = packer.finish();
         }
     }
 
@@ -6047,14 +6931,16 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
 
     let weight_chunk_count: usize = match lowering {
         WeightLowering::V3 => per_matvec_chunks.iter().map(Vec::len).sum(),
-        WeightLowering::V2Dispatch => v2_weight_banks.len(),
+        WeightLowering::V2Dispatch | WeightLowering::TmacPacked => v2_weight_banks.len(),
     };
     let weight_code_bytes: usize = match lowering {
         WeightLowering::V3 => per_matvec_chunks
             .iter()
             .flat_map(|chunks| chunks.iter().map(Vec::len))
             .sum::<usize>(),
-        WeightLowering::V2Dispatch => v2_weight_banks.iter().map(Vec::len).sum::<usize>(),
+        WeightLowering::V2Dispatch | WeightLowering::TmacPacked => {
+            v2_weight_banks.iter().map(Vec::len).sum::<usize>()
+        }
     };
 
     // Params blob (one bank).
@@ -6078,72 +6964,108 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
         return Err(ModelRomError::ParamsBankOverflow { bytes: bytes.len() });
     }
 
-    // MoE data banks: per block one ROUTER bank (the fixed-point router tables,
-    // byte-for-byte `FixedRouter::param_bytes`, so host and ROM route from the
-    // SAME bytes) and one SCALE bank (every expert's up/down per-row scale
-    // tables concatenated). Both are mapped into the 0x4000 window on demand
-    // (the router bank by `moe_router`, the scale bank by the up/down
-    // epilogue). Each block's router/scale data must fit one bank; if a real
-    // topology exceeds that, `ParamsBankOverflow` fires with the byte count.
-    // The dense (`n_experts == 1`) path builds no MoE banks and is byte-identical.
+    // MoE data banks: per block one ROUTER bank (router code + dispatch table +
+    // router tables/stream) and one or more SCALE banks (concatenated expert
+    // up/down scale tables, spilling to a second bank when >14 pairs at
+    // d192/ff384). Each expert's 14-byte dispatch entry carries its own
+    // `scale_bank`. The dense (`n_experts == 1`) path builds no MoE banks and
+    // is byte-identical.
     struct MoeData {
-        router_params: Vec<Vec<u8>>,
-        scale_banks: Vec<Vec<u8>>,
-        expert_scale_off: Vec<Vec<(u16, u16)>>,
-        rank: usize,
+        router_data: MoeRouterData,
+        block_scale_banks: Vec<Vec<Vec<u8>>>,
+        expert_scale_loc: Vec<Vec<(usize, u16, u16)>>,
     }
     let moe_data = if t.is_moe() {
-        if lowering != WeightLowering::V2Dispatch {
-            return Err(ModelRomError::UnsupportedTopology {
-                detail: "MoE topology requires V2 dispatch weight lowering".to_string(),
-            });
-        }
-        let mut router_params: Vec<Vec<u8>> = Vec::with_capacity(t.n_blocks);
-        let mut scale_banks: Vec<Vec<u8>> = Vec::with_capacity(t.n_blocks);
-        let mut expert_scale_off: Vec<Vec<(u16, u16)>> = Vec::with_capacity(t.n_blocks);
-        let mut rank = 0usize;
+        let rank3 = gray_rank_base3_lut();
+        let mut rank2_params: Vec<Vec<u8>> = Vec::new();
+        let mut rank2_rank = 0usize;
+        let mut ternary_streams: Vec<Vec<u8>> = Vec::new();
+        let mut saw_rank2 = false;
+        let mut saw_ternary = false;
+        let mut block_scale_banks: Vec<Vec<Vec<u8>>> = Vec::with_capacity(t.n_blocks);
+        let mut expert_scale_loc: Vec<Vec<(usize, u16, u16)>> = Vec::with_capacity(t.n_blocks);
+
         for block in &model.block_ffns {
             let crate::state_model_ref::LoweredBlockFfn::Moe {
-                experts,
-                fixed_router,
-                ..
+                experts, router, ..
             } = block
             else {
                 return Err(ModelRomError::UnsupportedTopology {
                     detail: "MoE topology has a Dense lowered block".to_string(),
                 });
             };
-            rank = fixed_router.rank();
-            // The router bank also carries the per-expert dispatch table (14
-            // bytes/expert), prepended in the finalization step; check the total
-            // fits one bank.
-            let router = fixed_router.param_bytes();
-            if router.len() + t.n_experts * MOE_DISP_ENTRY > BANK_BYTES {
-                return Err(ModelRomError::ParamsBankOverflow {
-                    bytes: router.len() + t.n_experts * MOE_DISP_ENTRY,
-                });
+            match router {
+                crate::state_model_ref::LoweredMoeRouter::Rank2 { fixed, .. } => {
+                    saw_rank2 = true;
+                    rank2_rank = fixed.rank();
+                    let router_bytes = fixed.param_bytes();
+                    if router_bytes.len() + t.n_experts * MOE_DISP_ENTRY > BANK_BYTES {
+                        return Err(ModelRomError::ParamsBankOverflow {
+                            bytes: router_bytes.len() + t.n_experts * MOE_DISP_ENTRY,
+                        });
+                    }
+                    rank2_params.push(router_bytes);
+                }
+                crate::state_model_ref::LoweredMoeRouter::TernaryNorm(router) => {
+                    if lowering != WeightLowering::TmacPacked {
+                        return Err(ModelRomError::UnsupportedTopology {
+                            detail: "ternary_norm MoE router requires TmacPacked weight lowering"
+                                .to_string(),
+                        });
+                    }
+                    saw_ternary = true;
+                    let stream = pack_tmac_ternary_norm_router(
+                        router.w_tern(),
+                        router.n_experts(),
+                        router.d_model(),
+                        &rank3,
+                    );
+                    if stream.len() + t.n_experts * MOE_DISP_ENTRY > BANK_BYTES {
+                        return Err(ModelRomError::ParamsBankOverflow {
+                            bytes: stream.len() + t.n_experts * MOE_DISP_ENTRY,
+                        });
+                    }
+                    ternary_streams.push(stream);
+                }
             }
-            router_params.push(router);
-            let mut scales = Vec::new();
+            let mut banks_for_block: Vec<Vec<u8>> = vec![Vec::new()];
             let mut per_expert = Vec::with_capacity(experts.len());
             for (up, down) in experts {
-                let up_off = push_scales(&mut scales, &up.layer);
-                let down_off = push_scales(&mut scales, &down.layer);
-                per_expert.push((up_off, down_off));
+                let pair_bytes = 2 * (up.layer.rows() + down.layer.rows());
+                if pair_bytes > BANK_BYTES {
+                    return Err(ModelRomError::ParamsBankOverflow { bytes: pair_bytes });
+                }
+                if banks_for_block.last().unwrap().len() + pair_bytes > BANK_BYTES {
+                    banks_for_block.push(Vec::new());
+                }
+                let local_bank = banks_for_block.len() - 1;
+                let buf = banks_for_block.last_mut().unwrap();
+                let up_off = push_scales(buf, &up.layer);
+                let down_off = push_scales(buf, &down.layer);
+                per_expert.push((local_bank, up_off, down_off));
             }
-            if scales.len() > BANK_BYTES {
-                return Err(ModelRomError::ParamsBankOverflow {
-                    bytes: scales.len(),
-                });
-            }
-            scale_banks.push(scales);
-            expert_scale_off.push(per_expert);
+            block_scale_banks.push(banks_for_block);
+            expert_scale_loc.push(per_expert);
         }
+        if saw_rank2 && saw_ternary {
+            return Err(ModelRomError::UnsupportedTopology {
+                detail: "MoE blocks must use a uniform router kind across all blocks".to_string(),
+            });
+        }
+        let router_data = if saw_ternary {
+            MoeRouterData::TernaryNorm {
+                streams: ternary_streams,
+            }
+        } else {
+            MoeRouterData::Rank2 {
+                rank: rank2_rank,
+                params: rank2_params,
+            }
+        };
         Some(MoeData {
-            router_params,
-            scale_banks,
-            expert_scale_off,
-            rank,
+            router_data,
+            block_scale_banks,
+            expert_scale_loc,
         })
     } else {
         None
@@ -6195,8 +7117,8 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
     } else {
         head_groups.len() * n_logit_pages
     };
-    // MoE data banks come after the head banks: per block a router bank then a
-    // scale bank (interleaved block by block).
+    // MoE data banks come after the head banks: per block a router bank then
+    // that block's 1+ scale banks.
     let moe_bank0 = head_bank0 + head_bank_count;
 
     // Finalize the MoE plan: derive `expert_placements[block][e]` from the
@@ -6217,31 +7139,41 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
             expert_placements.push(per_expert);
         }
         let mut router_bank = Vec::with_capacity(t.n_blocks);
-        let mut scale_bank = Vec::with_capacity(t.n_blocks);
-        for block in 0..t.n_blocks {
-            router_bank.push(moe_bank0 + block * 2);
-            scale_bank.push(moe_bank0 + block * 2 + 1);
+        let mut scale_bank = Vec::new();
+        let mut scale_bank_data = Vec::new();
+        let mut block_scale_bank0 = Vec::with_capacity(t.n_blocks);
+        let mut next_moe_bank = moe_bank0;
+        for banks_for_block in d.block_scale_banks {
+            router_bank.push(next_moe_bank);
+            next_moe_bank += 1;
+            block_scale_bank0.push(next_moe_bank);
+            for sdata in banks_for_block {
+                scale_bank.push(next_moe_bank);
+                scale_bank_data.push(sdata);
+                next_moe_bank += 1;
+            }
         }
         // Per-block dispatch-table bytes (`MOE_DISP_ENTRY` = 14 bytes/expert):
-        //   up_bank(2), up_bc(2), up_scale(2), down_bank(2), down_bc(2),
+        //   up_bank(2), up_addr(2), up_scale(2), down_bank(2), down_addr(2),
         //   down_scale(2), scale_bank(2)
-        // The scale bank is per-block (same for all experts) but stored in each
-        // entry so the shared `moe_up`/`moe_down` routines map it + set the
-        // epilogue scale pointer without any per-block driver code. Appended
-        // after the router code at `moe_disp`; the router tables follow at
-        // `moe_tables`.
+        // Each expert carries its own `scale_bank` so multi-bank scale packing
+        // (`E = 15..=16` at d192/ff384) maps the exact bank holding that
+        // expert's scales without any per-block driver code.
         let mut disp_data = Vec::with_capacity(t.n_blocks);
-        for ((placements, scale_off), &sbank) in expert_placements
+        for ((placements, scale_loc), &sbank0) in expert_placements
             .iter()
-            .zip(d.expert_scale_off.iter())
-            .zip(scale_bank.iter())
+            .zip(d.expert_scale_loc.iter())
+            .zip(block_scale_bank0.iter())
         {
             let mut bytes = Vec::with_capacity(n_experts * MOE_DISP_ENTRY);
-            for (&(up, down), &(up_sc, down_sc)) in placements.iter().zip(scale_off.iter()) {
+            for (&(up, down), &(local_bank, up_sc, down_sc)) in
+                placements.iter().zip(scale_loc.iter())
+            {
                 let up_bc = CHUNK_ENTRY + up.start_offset;
                 let down_bc = CHUNK_ENTRY + down.start_offset;
                 let up_scale = CHUNK_ENTRY + up_sc;
                 let down_scale = CHUNK_ENTRY + down_sc;
+                let sbank = sbank0 + local_bank;
                 bytes.extend_from_slice(&up.start_bank.to_le_bytes());
                 bytes.extend_from_slice(&up_bc.to_le_bytes());
                 bytes.extend_from_slice(&up_scale.to_le_bytes());
@@ -6256,19 +7188,25 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
             router_bank,
             scale_bank,
             disp_data,
-            router_params: d.router_params,
-            scale_bank_data: d.scale_banks,
-            rank: d.rank,
+            router_data: d.router_data,
+            scale_bank_data,
             n_experts,
             d_model: t.d_model,
         }
     });
 
-    let moe_bank_count = moe.as_ref().map_or(0, |_| t.n_blocks * 2);
+    let moe_bank_count = moe
+        .as_ref()
+        .map_or(0, |m| m.router_bank.len() + m.scale_bank.len());
+    // Dedicated switchable bank for T-MAC FFN Gray LUT builders, right after
+    // MoE data banks (and before relocated `isqrt48` and caller extras).
+    let tmac_ffn_lut_bank =
+        (lowering == WeightLowering::TmacPacked).then_some(moe_bank0 + moe_bank_count);
+    let post_tmac_bank0 = moe_bank0 + moe_bank_count + usize::from(tmac_ffn_lut_bank.is_some());
     // The relocated `isqrt48` blob gets one dedicated switchable bank right
-    // after the MoE data banks (and before any caller-owned `extra_banks`).
-    let isqrt_bank = relocate_isqrt.then_some(moe_bank0 + moe_bank_count);
-    let post_moe_bank0 = moe_bank0 + moe_bank_count + usize::from(relocate_isqrt);
+    // after the MoE / T-MAC FFN LUT banks (and before caller `extra_banks`).
+    let isqrt_bank = relocate_isqrt.then_some(post_tmac_bank0);
+    let post_moe_bank0 = post_tmac_bank0 + usize::from(relocate_isqrt);
     let bank_count = post_moe_bank0 + extra_banks;
     if bank_count > 512 {
         return Err(ModelRomError::TooManyBanks { banks: bank_count });
@@ -6295,6 +7233,7 @@ pub(crate) fn plan_state_rom_with_paged_head_storage(
         n_logit_pages,
         tmac_head,
         moe,
+        tmac_ffn_lut_bank,
         isqrt_bank,
         bank_count,
         animate: false,
@@ -6393,13 +7332,15 @@ fn emit_chunk_run(asm: &mut ModelAsm, animate: bool) {
 // Interrupts stay off for the whole ROM (the driver `di`s), as the V3 chunks
 // already require, so SP-as-data is safe.
 
-/// Emit one matvec's accumulation: V3 chunk-call run or a V2 dispatch call.
+/// Emit one dense matvec's accumulation: V3 chunk-call run, V2 dispatch call,
+/// or T-MAC packed call.
 fn emit_state_matvec(
     asm: &mut ModelAsm,
     plan: &StateRomPlan,
     mv: &mut usize,
     chunk_iter: &mut std::slice::Iter<'_, Vec<Vec<u8>>>,
     next_bank: &mut u16,
+    is_down: bool,
 ) {
     match plan.lowering {
         WeightLowering::V3 => {
@@ -6408,6 +7349,10 @@ fn emit_state_matvec(
         }
         WeightLowering::V2Dispatch => {
             emit_v2_matvec_call(asm, plan.v2_placements[*mv]);
+        }
+        WeightLowering::TmacPacked => {
+            emit_tmac_load_placement(asm, plan.v2_placements[*mv]);
+            asm.call(if is_down { "tmac_down" } else { "tmac_up" });
         }
     }
     *mv += 1;
@@ -6423,6 +7368,379 @@ fn emit_v2_matvec_call(asm: &mut ModelAsm, p: V2MatvecPlacement) {
     a_to(asm, CHUNK_BANK + 1);
     ld16(asm, Reg16Data::BC, CHUNK_ENTRY + p.start_offset);
     asm.call(if p.wide { "matvec_v2w" } else { "matvec_v2" });
+}
+
+/// Program `HRAM_TMAC_BANK` + MBC5 bank registers and load `HL` with the start
+/// address of one T-MAC packed matvec.
+fn emit_tmac_load_placement(asm: &mut ModelAsm, p: V2MatvecPlacement) {
+    ld_r_imm(asm, Reg8::A, (p.start_bank & 0xFF) as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_LO),
+    });
+    a_to(asm, MBC5_ROMB0);
+    ld_r_imm(asm, Reg8::A, (p.start_bank >> 8) as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_HI),
+    });
+    a_to(asm, MBC5_ROMB1);
+    ld16(asm, Reg16Data::HL, CHUNK_ENTRY + p.start_offset);
+}
+
+/// Map `tmac_ffn_lut_bank` and call `tmac_build_up48` (`CHUNK_ENTRY + 3`),
+/// building all `d_model / 4` Gray-order LUTs from `l.act` in SRAM + `l.lut_lo_page`.
+fn emit_tmac_call_build_up48(asm: &mut ModelAsm, lut_bank: usize) {
+    set_bank(asm, lut_bank as u16);
+    asm.i(Instr::Call {
+        cond: None,
+        addr: CHUNK_ENTRY + 3,
+    });
+}
+
+#[derive(Clone, Copy)]
+enum TmacAccMode {
+    Store16,
+    Add16,
+    Store24,
+    Add24,
+}
+
+/// Emit one T-MAC tile row loop (`n_rows` rows, each `row_bytes` packed bytes).
+///
+/// Enters with `HL` pointing to the next packed byte in the current ROMX bank
+/// (`HRAM_TMAC_BANK` already mapped). Before every row, checks if `HL` has room
+/// for `row_bytes` in `$4000..$7FFF` (6 M-cycles on the 63/64 fast path) and
+/// calls `tmac_next_bank` if not. Advances `HL` across all `n_rows` rows.
+fn emit_tmac_tile_loop(
+    asm: &mut ModelAsm,
+    out_base: u16,
+    n_rows: usize,
+    row_bytes: usize,
+    dot_label: &str,
+    mode: TmacAccMode,
+) {
+    debug_assert!((1..=32).contains(&row_bytes));
+    debug_assert!(n_rows >= 1);
+    ld_r_imm(asm, Reg8::A, (out_base & 0xFF) as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_LO),
+    });
+    ld_r_imm(asm, Reg8::A, (out_base >> 8) as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
+    });
+    ld_r_imm(asm, Reg8::A, (n_rows & 0xFF) as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+    });
+    ld_r_imm(asm, Reg8::A, ((n_rows - 1) >> 8) as u8);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+    });
+
+    let row_loop = asm.fresh("tmac_row");
+    let bank_ok = asm.fresh("tmac_bok");
+    let bank_next = asm.fresh("tmac_bnxt");
+    let tile_done = asm.fresh("tmac_tdone");
+
+    asm.label(&row_loop);
+    // Whole-row bank-span guard: matches `TmacBankPacker::push_row`.
+    if row_bytes == 1 {
+        ld_rr(asm, Reg8::A, Reg8::H);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(0x80),
+        });
+        asm.jr(Some(Cond::NZ), &bank_ok);
+        asm.call("tmac_next_bank");
+        asm.label(&bank_ok);
+    } else {
+        let limit_lo = (257 - row_bytes) as u8;
+        ld_rr(asm, Reg8::A, Reg8::H);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(0x7F),
+        });
+        asm.jr(Some(Cond::C), &bank_ok);
+        asm.jr(Some(Cond::NZ), &bank_next);
+        ld_rr(asm, Reg8::A, Reg8::L);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(limit_lo),
+        });
+        asm.jr(Some(Cond::C), &bank_ok);
+        asm.label(&bank_next);
+        asm.call("tmac_next_bank");
+        asm.label(&bank_ok);
+    }
+
+    asm.call(dot_label); // BC = signed i16 partial, HL advanced by row_bytes
+
+    // Write/accumulate BC into [HRAM_TMAC_FFN_OUT] using DE so HL stays live.
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_LO),
+    });
+    ld_rr(asm, Reg8::E, Reg8::A);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
+    });
+    ld_rr(asm, Reg8::D, Reg8::A);
+    match mode {
+        TmacAccMode::Store16 => {
+            ld_rr(asm, Reg8::A, Reg8::C);
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            ld_rr(asm, Reg8::A, Reg8::B);
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+        }
+        TmacAccMode::Add16 => {
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE }); // INC rr preserves Carry
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+        }
+        TmacAccMode::Store24 => {
+            ld_rr(asm, Reg8::A, Reg8::C);
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            ld_rr(asm, Reg8::A, Reg8::B);
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            // A still holds B; sign-extend B into byte 2 (0xFF if B < 0 else 0x00).
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::A),
+            });
+            asm.i(Instr::SbcA {
+                src: AluSrc8::Reg(Reg8::A),
+            });
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+        }
+        TmacAccMode::Add24 => {
+            let pos_sign = asm.fresh("tmac_pos");
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE }); // preserves Carry
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE }); // preserves Carry
+            // Byte 2: [de] + (B < 0 ? 0xFF : 0x00) + Carry.
+            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Imm(0),
+            });
+            asm.i(Instr::Bit {
+                bit: BitIndex::B7,
+                target: CbTarget::Reg(Reg8::B),
+            });
+            asm.jr(Some(Cond::Z), &pos_sign);
+            asm.i(Instr::Dec8 {
+                dst: IncDec8Target::Reg(Reg8::A),
+            });
+            asm.label(&pos_sign);
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+        }
+    }
+    ld_rr(asm, Reg8::A, Reg8::E);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_LO),
+    });
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
+    });
+
+    // 16-bit remaining-row decrement.
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+    });
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+    });
+    asm.jp(Some(Cond::NZ), &row_loop);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+    });
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::Z), &tile_done);
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+    });
+    asm.jp(None, &row_loop);
+    asm.label(&tile_done);
+}
+
+/// Emit the bank-0 [`WeightLowering::TmacPacked`] runtime routines:
+/// `tmac_next_bank`, `tmac_remap_bank`, unrolled `tmac_dot_prim_{g}` /
+/// `tmac_dot_suff_{suff}` inner loops, `tmac_up`, optional `tmac_state_in`,
+/// and `tmac_down`.
+fn emit_tmac_packed_routines(asm: &mut ModelAsm, plan: &StateRomPlan) {
+    let l = &plan.layout;
+    let t = &l.topology;
+    let lut_bank = plan
+        .tmac_ffn_lut_bank
+        .expect("TmacPacked plan carries tmac_ffn_lut_bank");
+    let p31_hi = (l.lut_lo_page >> 8) as u8;
+    let up_groups = t.d_model / 4;
+    let up_prim = up_groups.min(32);
+    let up_suff = up_groups.saturating_sub(32);
+    let down_tiles = split_tmac_down_tiles(t.d_ff / 4);
+
+    // --- tmac_next_bank: advance 9-bit HRAM_TMAC_BANK, remap MBC5, HL := 0x4000 ---
+    asm.label("tmac_next_bank");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_LO),
+    });
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_LO),
+    });
+    a_to(asm, MBC5_ROMB0);
+    asm.jr(Some(Cond::NZ), "tmac_nb_nohi");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_HI),
+    });
+    asm.i(Instr::Inc8 {
+        dst: IncDec8Target::Reg(Reg8::A),
+    });
+    asm.i(Instr::LdHighDirectFromA {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_HI),
+    });
+    a_to(asm, MBC5_ROMB1);
+    asm.label("tmac_nb_nohi");
+    ld16(asm, Reg16Data::HL, CHUNK_ENTRY);
+    asm.i(Instr::Ret { cond: None });
+
+    // --- tmac_remap_bank: rewrite both MBC5_ROMB0 and MBC5_ROMB1 from HRAM ---
+    asm.label("tmac_remap_bank");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_LO),
+    });
+    a_to(asm, MBC5_ROMB0);
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_BANK_HI),
+    });
+    a_to(asm, MBC5_ROMB1);
+    asm.i(Instr::Ret { cond: None });
+
+    // --- deduplicated primary and suffix inner dot routines ---
+    let mut prim_sizes = std::collections::BTreeSet::new();
+    prim_sizes.insert(up_prim);
+    for &g in &down_tiles {
+        prim_sizes.insert(g);
+    }
+    for g in prim_sizes {
+        asm.label(&format!("tmac_dot_prim_{g}"));
+        emit_tmac_primary_dot_body(asm, g, p31_hi);
+        asm.i(Instr::Ret { cond: None });
+    }
+    if up_suff > 0 {
+        asm.label(&format!("tmac_dot_suff_{up_suff}"));
+        emit_tmac_suffix_dot_body(asm, up_suff, p31_hi, true);
+        asm.i(Instr::Ret { cond: None });
+    }
+
+    // --- tmac_up: caller already built up48 LUTs, mapped weight bank, set HL ---
+    asm.label("tmac_up");
+    emit_tmac_tile_loop(
+        asm,
+        l.acc,
+        t.d_ff,
+        up_prim,
+        &format!("tmac_dot_prim_{up_prim}"),
+        TmacAccMode::Store16,
+    );
+    if up_suff > 0 {
+        emit_tmac_tile_loop(
+            asm,
+            l.acc,
+            t.d_ff,
+            up_suff,
+            &format!("tmac_dot_suff_{up_suff}"),
+            TmacAccMode::Add16,
+        );
+    }
+    asm.i(Instr::Ret { cond: None });
+
+    // --- tmac_state_in (only when state_in is not precomputed in emb padding) ---
+    if !plan.precompute_state_in {
+        asm.label("tmac_state_in");
+        emit_tmac_tile_loop(
+            asm,
+            l.acc,
+            t.state_slots,
+            up_prim,
+            &format!("tmac_dot_prim_{up_prim}"),
+            TmacAccMode::Store16,
+        );
+        if up_suff > 0 {
+            emit_tmac_tile_loop(
+                asm,
+                l.acc,
+                t.state_slots,
+                up_suff,
+                &format!("tmac_dot_suff_{up_suff}"),
+                TmacAccMode::Add16,
+            );
+        }
+        asm.i(Instr::Ret { cond: None });
+    }
+
+    // --- tmac_down: for each tile, build primary LUTs, remap weight bank, run rows ---
+    asm.label("tmac_down");
+    for (tile_idx, &g) in down_tiles.iter().enumerate() {
+        asm.i(Instr::Push {
+            src: Reg16Stack::HL,
+        });
+        set_bank(asm, lut_bank as u16);
+        ld16(asm, Reg16Data::HL, l.act + (tile_idx * 128) as u16);
+        ld_r_imm(asm, Reg8::A, g as u8);
+        asm.i(Instr::Call {
+            cond: None,
+            addr: CHUNK_ENTRY,
+        });
+        asm.call("tmac_remap_bank");
+        asm.i(Instr::Pop {
+            dst: Reg16Stack::HL,
+        });
+        let mode = match (tile_idx == 0, l.down_width) {
+            (true, AccWidth::I16) => TmacAccMode::Store16,
+            (false, AccWidth::I16) => TmacAccMode::Add16,
+            (true, AccWidth::I24) => TmacAccMode::Store24,
+            (false, AccWidth::I24) => TmacAccMode::Add24,
+        };
+        emit_tmac_tile_loop(
+            asm,
+            l.acc,
+            t.d_model,
+            g,
+            &format!("tmac_dot_prim_{g}"),
+            mode,
+        );
+    }
+    asm.i(Instr::Ret { cond: None });
 }
 
 /// Inline "fetch next stream byte": `A = *BC`, advance `BC`, and cross to the
@@ -6755,6 +8073,15 @@ fn emit_advance_state(asm: &mut ModelAsm, plan: &StateRomPlan) {
             WeightLowering::V2Dispatch => {
                 emit_v2_matvec_call(asm, plan.v2_placements[0]);
             }
+            WeightLowering::TmacPacked => {
+                emit_tmac_call_build_up48(
+                    asm,
+                    plan.tmac_ffn_lut_bank
+                        .expect("TmacPacked plan carries tmac_ffn_lut_bank"),
+                );
+                emit_tmac_load_placement(asm, plan.v2_placements[0]);
+                asm.call("tmac_state_in");
+            }
         }
         if l.dumps_enabled {
             emit_copy16(asm, l.acc, l.dump_inacc, 2 * t.state_slots);
@@ -6798,38 +8125,59 @@ pub(crate) fn emit_state_forward_body(asm: &mut ModelAsm, plan: &StateRomPlan) {
 
     // --- FFN blocks (dense conventions on the widened residual) ---
     for block in 0..t.n_blocks {
-        // MoE: run the fixed-point router on the RAW pre-norm residual FIRST
-        // (reads l.x, writes EXPERT_SEL), then cache the selected expert's
-        // dispatch entry. The router picks the expert index ONLY; the FFN math
-        // below is byte-identical to the dense path.
-        if let Some(moe) = &plan.moe {
-            // Map this block's router bank and enter its resident router code at
-            // CHUNK_ENTRY (the router routine + fixed-point helpers live in the
-            // SWITCHABLE bank, not bank 0 — the paged-vocab bank-0 driver has no
-            // room). `moe_setup` runs the router, picks EXPERT_SEL, and caches
-            // the selected expert's dispatch entry into RT_DISP.
+        if let Some(moe) = &plan.moe
+            && moe.is_ternary_norm()
+        {
+            // Shared-table `ternary_norm` MoE: run `norm24` ONCE, build all 48
+            // Gray-order LUTs ONCE in SRAM + P[31], run the router on those
+            // exact tables (picking EXPERT_SEL and caching RT_DISP without
+            // mutating any LUT byte), then immediately run `moe_up` on the
+            // exact same tables.
+            asm.call("norm24");
+            if block == 0 && l.dumps_enabled {
+                emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
+            }
+            emit_tmac_call_build_up48(
+                asm,
+                plan.tmac_ffn_lut_bank
+                    .expect("ternary_norm requires TmacPacked LUT bank"),
+            );
             set_bank(asm, moe.router_bank[block] as u16);
             asm.i(Instr::Call {
                 cond: None,
                 addr: CHUNK_ENTRY,
             });
-        }
-
-        asm.call("norm24");
-        if block == 0 && l.dumps_enabled {
-            emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
-        }
-        if plan.moe.is_some() {
-            // up matvec dispatched to the selected expert (narrow, matvec_v2).
             asm.call("moe_up");
         } else {
-            emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank);
+            // Rank-2 MoE runs the fixed-point router on the RAW pre-norm
+            // residual FIRST (reads l.x, writes EXPERT_SEL, caches RT_DISP),
+            // then `norm24` and FFN up. Dense skips the router.
+            if let Some(moe) = &plan.moe {
+                set_bank(asm, moe.router_bank[block] as u16);
+                asm.i(Instr::Call {
+                    cond: None,
+                    addr: CHUNK_ENTRY,
+                });
+            }
+
+            asm.call("norm24");
+            if block == 0 && l.dumps_enabled {
+                emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
+            }
+            if let Some(lut_bank) = plan.tmac_ffn_lut_bank {
+                emit_tmac_call_build_up48(asm, lut_bank);
+            }
+            if plan.moe.is_some() {
+                asm.call("moe_up");
+            } else {
+                emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank, false);
+            }
         }
         if block == 0 && l.dumps_enabled {
             emit_copy16(asm, l.acc, l.dump_upacc0, 2 * t.d_ff);
         }
         // The up epilogue reads scales via `DE` with its scale bank mapped and
-        // the GELU LUT in bank 0. MoE: `moe_up` already mapped this block's
+        // the GELU LUT in bank 0. MoE: `moe_up` already mapped this expert's
         // scale bank and set `DE = up_scale`. Dense: map the params bank and
         // load `DE` here. NOTE: the block-0 `dump_upacc0` copy above clobbers
         // `DE`, so for MoE block 0 reload `DE = up_scale` after the dump.
@@ -6854,11 +8202,11 @@ pub(crate) fn emit_state_forward_body(asm: &mut ModelAsm, plan: &StateRomPlan) {
             emit_copy16(asm, l.act, l.dump_gelu0, t.d_ff);
         }
         if plan.moe.is_some() {
-            // down matvec dispatched to the selected expert (wide, matvec_v2w);
-            // `moe_down` also maps the scale bank + sets DE = down_scale.
+            // down matvec dispatched to the selected expert; `moe_down` also
+            // maps this expert's scale bank + sets DE = down_scale.
             asm.call("moe_down");
         } else {
-            emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank);
+            emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank, true);
         }
         if block == 0 && l.dumps_enabled {
             emit_copy16(
@@ -7055,8 +8403,10 @@ pub(crate) fn emit_state_routines_and_tables(
     // `chunk_run` dispatches generated `state_out` chunks on every ROM and V3
     // matvec chunks under `WeightLowering::V3`.
     emit_chunk_run(asm, plan.animate);
-    if plan.lowering == WeightLowering::V2Dispatch {
-        emit_matvec_v2(asm, l);
+    match plan.lowering {
+        WeightLowering::V3 => {}
+        WeightLowering::V2Dispatch => emit_matvec_v2(asm, l),
+        WeightLowering::TmacPacked => emit_tmac_packed_routines(asm, plan),
     }
     emit_copy_bytes(asm);
     let emb_wide = t.logit_paging == crate::state_model_ref::LogitPaging::Paged;
@@ -7102,9 +8452,9 @@ pub(crate) fn emit_state_routines_and_tables(
     emit_state_out_epilogue(asm, l, CHUNK_ENTRY + plan.params.state_out_scales);
     emit_resid_add24(asm);
     if plan.moe.is_some() {
-        // Bank-0 MoE dispatch routines only. The router routine + fixed-point
-        // helpers live in the switchable router banks (see `build_moe_router_bank`).
-        emit_moe_bank0_routines(asm);
+        // Bank-0 MoE dispatch routines only. The router routine + tables live
+        // in the switchable router banks.
+        emit_moe_bank0_routines(asm, plan.lowering);
     }
     emit_up_epilogue16(asm, l);
     match l.down_width {
@@ -7344,7 +8694,7 @@ pub(crate) fn assemble_state_rom(
                 }
             }
         }
-        WeightLowering::V2Dispatch => {
+        WeightLowering::V2Dispatch | WeightLowering::TmacPacked => {
             for packed in &plan.v2_weight_banks {
                 push_section(&mut pairs, bank, CHUNK_ENTRY, packed.clone());
                 bank += 1;
@@ -7368,36 +8718,58 @@ pub(crate) fn assemble_state_rom(
         push_section(&mut pairs, plan.head_bank0 + i, CHUNK_ENTRY, table);
     }
     let mut extras_bank0 = plan.head_bank0 + plan.head_bank_count();
-    // MoE data banks: per block one router bank (router CODE + dispatch table +
-    // router tables, assembled as a self-contained blob entered at CHUNK_ENTRY)
-    // then one scale bank.
+    // MoE data banks: per block one router bank (self-contained router code +
+    // dispatch table + router tables/stream) and 1+ scale banks.
     if let Some(moe) = &plan.moe {
         for block in 0..t.n_blocks {
-            let router_bank_bytes = build_moe_router_bank(
-                &plan.layout,
-                moe,
-                &moe.disp_data[block],
-                &moe.router_params[block],
-            )?;
+            let router_bank_bytes = match &moe.router_data {
+                MoeRouterData::Rank2 { rank, params } => build_moe_router_bank(
+                    &plan.layout,
+                    moe,
+                    *rank,
+                    &moe.disp_data[block],
+                    &params[block],
+                )?,
+                MoeRouterData::TernaryNorm { streams } => build_moe_ternary_norm_router_bank(
+                    &plan.layout,
+                    moe,
+                    &moe.disp_data[block],
+                    &streams[block],
+                )?,
+            };
             push_section(
                 &mut pairs,
                 moe.router_bank[block],
                 CHUNK_ENTRY,
                 router_bank_bytes,
             );
-            push_section(
-                &mut pairs,
-                moe.scale_bank[block],
-                CHUNK_ENTRY,
-                moe.scale_bank_data[block].clone(),
-            );
         }
-        extras_bank0 += t.n_blocks * 2;
+        for (&sbank, sdata) in moe.scale_bank.iter().zip(moe.scale_bank_data.iter()) {
+            push_section(&mut pairs, sbank, CHUNK_ENTRY, sdata.clone());
+        }
+        extras_bank0 += moe.router_bank.len() + moe.scale_bank.len();
     }
-    // Relocated `isqrt48` blob: one dedicated bank after the MoE data banks and
-    // before any caller-owned extra banks (matches the plan's bank numbering).
+    // Dedicated T-MAC FFN Gray LUT builder bank (only under TmacPacked).
+    if let Some(lut_bank) = plan.tmac_ffn_lut_bank {
+        debug_assert_eq!(
+            lut_bank, extras_bank0,
+            "T-MAC FFN LUT bank follows MoE banks"
+        );
+        push_section(
+            &mut pairs,
+            lut_bank,
+            CHUNK_ENTRY,
+            build_tmac_ffn_lut_bank(t.d_model, plan.layout.act, plan.layout.lut_lo_page)?,
+        );
+        extras_bank0 += 1;
+    }
+    // Relocated `isqrt48` blob: one dedicated bank after MoE + T-MAC FFN LUT
+    // banks and before any caller-owned extra banks.
     if let Some(isqrt_bank) = plan.isqrt_bank {
-        debug_assert_eq!(isqrt_bank, extras_bank0, "isqrt bank follows MoE banks");
+        debug_assert_eq!(
+            isqrt_bank, extras_bank0,
+            "isqrt bank follows MoE/T-MAC banks"
+        );
         push_section(&mut pairs, isqrt_bank, CHUNK_ENTRY, build_isqrt_bank()?);
         extras_bank0 += 1;
     }
@@ -7413,7 +8785,7 @@ pub(crate) fn assemble_state_rom(
     };
     let mut header = CartridgeHeader::new(title)?;
     header.rom_size = rom_size;
-    if plan.paged_head_storage == PagedHeadStorage::SramFull {
+    if plan.uses_sram() {
         header.mbc_type = MbcType::Mbc5Ram;
         header.ram_size = RamSize::Kib8;
     }
@@ -7444,10 +8816,14 @@ fn build_state_model_rom_with_paged_head_storage(
     paged_head_storage: PagedHeadStorage,
 ) -> Result<BuiltStateRom, ModelRomError> {
     let layout = StateWramLayout::plan(model.topology, model.down_width, false)?;
-    // Direct V2's 81 threaded handlers do not coexist with the ~4.8 KiB
-    // unrolled isqrt routine in the largest sampling drivers. Relocate isqrt
-    // for every V2 model builder; V3 retains its original bank-0 placement.
-    let relocate_isqrt = lowering == WeightLowering::V2Dispatch;
+    // Direct V2's 81 threaded handlers and TmacPacked's unrolled dot routines
+    // relocate `isqrt48` (~4.8 KiB) to a switchable bank so bank 0 retains
+    // generous headroom even on Paged/sampling/shell drivers; V3 retains its
+    // original bank-0 placement.
+    let relocate_isqrt = matches!(
+        lowering,
+        WeightLowering::V2Dispatch | WeightLowering::TmacPacked
+    );
     let plan = plan_state_rom_with_paged_head_storage(
         model,
         layout,
@@ -7462,7 +8838,7 @@ fn build_state_model_rom_with_paged_head_storage(
     let mut asm = ModelAsm::new(ENTRY_POINT);
     asm.i(Instr::Di);
     ld16(&mut asm, Reg16Data::SP, S_STACK_TOP);
-    emit_paged_head_storage_init(&mut asm, plan.paged_head_storage);
+    emit_sram_init(&mut asm, plan.uses_sram());
     if loop_tokens.is_some() {
         asm.i(Instr::XorA {
             src: AluSrc8::Reg(Reg8::A),
@@ -8061,7 +9437,10 @@ mod tests {
         assert_eq!(moe.router_bank.len(), lowered.topology.n_blocks);
         assert_eq!(moe.scale_bank.len(), lowered.topology.n_blocks);
         assert_eq!(moe.disp_data.len(), lowered.topology.n_blocks);
-        assert_eq!(moe.router_params.len(), lowered.topology.n_blocks);
+        assert!(matches!(
+            &moe.router_data,
+            MoeRouterData::Rank2 { params, .. } if params.len() == lowered.topology.n_blocks
+        ));
         for disp in &moe.disp_data {
             // MOE_DISP_ENTRY (14) bytes per expert dispatch entry.
             assert_eq!(disp.len(), lowered.topology.n_experts * 14);
@@ -8440,5 +9819,206 @@ mod tests {
         assert_eq!(tmac.weight_bank_count(), 12);
         assert_eq!(plan.head_bank_count(), 13);
         assert!(plan.bank_count <= 512);
+    }
+
+    #[test]
+    fn gray_order_base3_is_bijection_and_exact_tmac_dot_including_wide_i24() {
+        let g = gray_order(3, 4);
+        assert_eq!(g.len(), 81);
+        assert_eq!(g[0], vec![0, 0, 0, 0]);
+        let rank3 = gray_rank_base3_lut();
+        let mut seen = [false; 81];
+        for (rank, tuple) in g.iter().enumerate() {
+            let key = usize::from(tuple[0])
+                + 3 * usize::from(tuple[1])
+                + 9 * usize::from(tuple[2])
+                + 27 * usize::from(tuple[3]);
+            assert!(!seen[key], "duplicate tuple {tuple:?}");
+            seen[key] = true;
+            assert_eq!(usize::from(rank3[key]), rank);
+            if rank > 0 {
+                let diffs: Vec<i8> = (0..4)
+                    .map(|c| g[rank][c] as i8 - g[rank - 1][c] as i8)
+                    .filter(|&d| d != 0)
+                    .collect();
+                assert_eq!(diffs.len(), 1, "rank {rank} changed != 1 coord");
+                assert!(diffs[0] == 1 || diffs[0] == -1);
+            }
+        }
+
+        // Exact 48-group (32 primary + 16 suffix) dot product including act=0 (q=-128).
+        let q192: [i16; 192] = std::array::from_fn(|i| match i % 5 {
+            0 => -128,
+            1 => 127,
+            2 => 0,
+            3 => -1,
+            _ => 53,
+        });
+        let w192: [i8; 192] = std::array::from_fn(|i| match (i * 7 + 1) % 3 {
+            0 => -1,
+            1 => 0,
+            _ => 1,
+        });
+        let expected_192: i32 = w192
+            .iter()
+            .zip(q192.iter())
+            .map(|(&wi, &qi)| i32::from(wi) * i32::from(qi))
+            .sum();
+        let build_lut = |q4: &[i16]| -> [i16; 81] {
+            let mut tbl = [0i16; 81];
+            let mut cur = -q4[0] - q4[1] - q4[2] - q4[3];
+            tbl[0] = cur;
+            for k in 1..81 {
+                for c in 0..4 {
+                    let d = g[k][c] as i8 - g[k - 1][c] as i8;
+                    if d != 0 {
+                        cur += i16::from(d) * q4[c];
+                    }
+                }
+                tbl[k] = cur;
+            }
+            tbl
+        };
+        let mut prim_sum = 0i16;
+        for grp in 0..32 {
+            let lut = build_lut(&q192[4 * grp..4 * grp + 4]);
+            let r = usize::from(encode_tmac_trit4(&w192[4 * grp..4 * grp + 4], &rank3));
+            prim_sum = prim_sum.checked_add(lut[r]).expect("primary fits i16");
+        }
+        let mut suff_sum = 0i16;
+        for grp in 32..48 {
+            let lut = build_lut(&q192[4 * grp..4 * grp + 4]);
+            let r = usize::from(encode_tmac_trit4(&w192[4 * grp..4 * grp + 4], &rank3));
+            suff_sum = suff_sum.checked_add(lut[r]).expect("suffix fits i16");
+        }
+        assert_eq!(i32::from(prim_sum) + i32::from(suff_sum), expected_192);
+
+        // Wide i24 (384-dim = 3 tiles of 32 groups): sums beyond +/-32,767.
+        for (sign, expected_total) in [(1i8, 384 * 127i32), (-1i8, -384 * 127i32)] {
+            let q384 = [127i16; 384];
+            let w384 = [sign; 384];
+            let mut acc24 = 0i32;
+            for tile in 0..3 {
+                let mut tile_i16 = 0i16;
+                for g_local in 0..32 {
+                    let idx = tile * 128 + g_local * 4;
+                    let lut = build_lut(&q384[idx..idx + 4]);
+                    let r = usize::from(encode_tmac_trit4(&w384[idx..idx + 4], &rank3));
+                    tile_i16 = tile_i16
+                        .checked_add(lut[r])
+                        .expect("each 32-group tile fits i16");
+                }
+                acc24 += i32::from(tile_i16);
+            }
+            assert_eq!(acc24, expected_total);
+            assert!(acc24.abs() > 32_767, "exceeds i16 range");
+        }
+    }
+
+    #[test]
+    fn tmac_packed_e16_multi_bank_scales_and_rom_builds_within_512_banks() {
+        let topo_v1024 = StateTopology {
+            n_experts: 16,
+            ..StateTopology::D192_MOE
+        };
+        let ck = crate::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo_v1024, 3);
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        assert_eq!(lowered.router_kind_name(), "ternary_norm");
+
+        // ternary_norm must be rejected under V2Dispatch.
+        let layout_v2 = StateWramLayout::plan(topo_v1024, lowered.down_width, true).expect("plans");
+        assert!(matches!(
+            plan_state_rom_with_paged_head_storage(
+                &lowered,
+                layout_v2,
+                3,
+                WeightLowering::V2Dispatch,
+                true,
+                PagedHeadStorage::SramFull,
+            ),
+            Err(ModelRomError::UnsupportedTopology { .. })
+        ));
+
+        // Under TmacPacked + SramFull, E=16 splits each block's scales across 2
+        // banks (14 pairs + 2 pairs) and stays comfortably within 512 banks.
+        let layout = StateWramLayout::plan(topo_v1024, lowered.down_width, true).expect("plans");
+        let plan = plan_state_rom_with_paged_head_storage(
+            &lowered,
+            layout,
+            3,
+            WeightLowering::TmacPacked,
+            true,
+            PagedHeadStorage::SramFull,
+        )
+        .expect("E=16 V=1024 TmacPacked shell plan fits 512 banks");
+        assert!(plan.uses_sram());
+        assert!(plan.tmac_ffn_lut_bank.is_some());
+        assert!(plan.bank_count <= 512, "bank_count={}", plan.bank_count);
+        let moe = plan.moe.as_ref().expect("MoE plan");
+        assert!(moe.is_ternary_norm());
+        assert_eq!(moe.router_bank.len(), 6);
+        assert_eq!(
+            moe.scale_bank.len(),
+            12,
+            "E=16 at d192/ff384 requires 2 scale banks per block"
+        );
+        // Experts 0..14 reference each block's first scale bank; experts 14..16
+        // reference its second scale bank.
+        for block in 0..6 {
+            let s0 = moe.scale_bank[block * 2] as u16;
+            let s1 = moe.scale_bank[block * 2 + 1] as u16;
+            assert_eq!(s1, s0 + 1);
+            for e in 0..16 {
+                let off = e * MOE_DISP_ENTRY;
+                let got_sbank = u16::from_le_bytes([
+                    moe.disp_data[block][off + 12],
+                    moe.disp_data[block][off + 13],
+                ]);
+                assert_eq!(got_sbank, if e < 14 { s0 } else { s1 });
+            }
+        }
+
+        let rom = build_state_one_token_rom_with_paged_head_storage(
+            &lowered,
+            WeightLowering::TmacPacked,
+            PagedHeadStorage::SramFull,
+        )
+        .expect("E=16 V=1024 TmacPacked ROM builds");
+        assert!(rom.bank_count <= 512);
+        assert_eq!((rom.rom[0x0147], rom.rom[0x0149]), (0x1A, 0x02));
+
+        // Legacy Rank2 MoE (E=8, V=1024) also builds cleanly under TmacPacked + SramFull.
+        let ck_r2 =
+            crate::state_model_ref::synthetic_moe_state_checkpoint(StateTopology::D192_MOE, 5);
+        let lowered_r2 = IntStateLoweredModel::lower(&ck_r2).expect("lowers");
+        assert_eq!(lowered_r2.router_kind_name(), "rank2_fp32");
+        let rom_r2 = build_state_one_token_rom_with_paged_head_storage(
+            &lowered_r2,
+            WeightLowering::TmacPacked,
+            PagedHeadStorage::SramFull,
+        )
+        .expect("Rank2 E=8 TmacPacked ROM builds");
+        assert!(rom_r2.bank_count <= 512);
+
+        // V=2048 E=16 ternary_norm also fits 512 banks under TmacPacked + SramFull.
+        let topo_v2048 = StateTopology {
+            vocab: 2048,
+            n_experts: 16,
+            ..StateTopology::D192_MOE
+        };
+        let ck_v2048 =
+            crate::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo_v2048, 7);
+        let lowered_v2048 = IntStateLoweredModel::lower(&ck_v2048).expect("lowers");
+        let rom_v2048 = build_state_one_token_rom_with_paged_head_storage(
+            &lowered_v2048,
+            WeightLowering::TmacPacked,
+            PagedHeadStorage::SramFull,
+        )
+        .expect("E=16 V=2048 TmacPacked ROM builds within 512 banks");
+        assert!(
+            rom_v2048.bank_count <= 512,
+            "bank_count={}",
+            rom_v2048.bank_count
+        );
     }
 }
