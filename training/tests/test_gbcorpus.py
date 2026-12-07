@@ -705,3 +705,42 @@ def test_package_lazy_exports_resolve_cleanly() -> None:
     assert gbcorpus.benchmark_vocab_sizes is benchmark_vocab_sizes
     with pytest.raises(AttributeError):
         _ = gbcorpus.nonexistent_symbol_xyz  # type: ignore[attr-defined]
+
+
+def test_prose_only_rejects_lists_and_stubs_while_keeping_encyclopedia_prose() -> None:
+    cfg = FilterConfig(
+        min_chars=200,
+        min_words=35,
+        prose_only=True,
+    )
+    stub = (
+        "Saint-Test is a commune in the northern part of France. "
+        "It lies near a small river and had a small population in the most recent census. "
+        "Visitors pass through on rural roads linking nearby villages and local farms across the valley."
+    )
+    res_stub = clean_document(stub, cfg)
+    assert not res_stub.accepted
+    assert res_stub.drop_reason == DropReason.LIST_OR_STUB
+
+    bullet_dump = (
+        "Timeline of events\n"
+        "- 1981 - First event happened in spring\n"
+        "- 1982 - Second event happened in summer\n"
+        "- 1983 - Third event happened in autumn\n"
+        "- 1984 - Fourth event happened in winter\n"
+        "- 1985 - Fifth event happened in spring\n"
+        "- 1986 - Sixth event happened in summer\n"
+    )
+    res_bullets = clean_document(bullet_dump, cfg)
+    assert not res_bullets.accepted
+    assert res_bullets.drop_reason == DropReason.LIST_OR_STUB
+
+    good_prose = (
+        "The Solar System consists of the Sun and the objects that orbit around it due to gravity. "
+        "Eight major planets travel in elliptical paths around the central star, along with dwarf planets, "
+        "moons, asteroids, and comets. Earth is the third planet from the Sun and the only known world "
+        "with liquid surface water and a breathable atmosphere capable of supporting life."
+    )
+    res_good = clean_document(good_prose, cfg)
+    assert res_good.accepted
+    assert res_good.text is not None

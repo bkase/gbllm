@@ -699,6 +699,11 @@ def _main() -> None:
         action="store_true",
         help="Also write train.txt / val.txt when --tokenizer is provided",
     )
+    ap.add_argument(
+        "--prose-only",
+        action="store_true",
+        help="Apply stricter encyclopedic prose filtering (reject list pages, geo stubs, bullet dumps)",
+    )
     ap.add_argument("--log-every-docs", type=int, default=1000)
     args = ap.parse_args()
 
@@ -710,6 +715,18 @@ def _main() -> None:
         "simple_wiki": args.wiki_weight,
         "cosmopedia": args.cosmopedia_weight,
     }
+    filter_cfg = (
+        FilterConfig(
+            min_chars=350,
+            min_words=60,
+            min_alpha_ratio=0.72,
+            max_digit_ratio=0.10,
+            max_symbol_ratio=0.08,
+            prose_only=True,
+        )
+        if args.prose_only
+        else None
+    )
 
     report = build_hf_corpus(
         args.out,
@@ -722,6 +739,7 @@ def _main() -> None:
         wiki_config=args.wiki_config,
         cosmopedia_subsets=subsets,
         shuffle_buffer=args.shuffle_buffer,
+        filter_cfg=filter_cfg,
         tokenizer=model,
         write_text=write_text,
         log_every_docs=args.log_every_docs,

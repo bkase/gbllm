@@ -49,6 +49,11 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--router-rank", type=int, default=None)
     ap.add_argument("--router-temperature", type=float, default=1.0)
+    ap.add_argument(
+        "--router-st-gate",
+        action="store_true",
+        help="Straight-through unit router gate (forward == 1.0, passes CE/KL gradient to router)",
+    )
     ap.add_argument("--lambda-zrouter", type=float, default=1e-3)
     ap.add_argument("--lambda-balance", type=float, default=1e-2)
     # Schedule & optimization
@@ -114,6 +119,7 @@ def main(argv: list[str] | None = None) -> None:
         router_rank=args.router_rank,
         router_type=args.router_type,
         router_temperature=args.router_temperature,
+        router_st_gate=args.router_st_gate,
         qat_weights=False,
         qat_acts=False,
         lambda_zrouter=args.lambda_zrouter,
