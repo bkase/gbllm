@@ -744,3 +744,27 @@ def test_prose_only_rejects_lists_and_stubs_while_keeping_encyclopedia_prose() -
     res_good = clean_document(good_prose, cfg)
     assert res_good.accepted
     assert res_good.text is not None
+
+
+def test_scifi_fantasy_source_filters_topics_and_reads_story_field() -> None:
+    from gbcorpus.build_corpus import scifi_fantasy_hf_sources
+
+    specs = scifi_fantasy_hf_sources()
+    spec = specs["simple_stories_scifi_fantasy"]
+    assert spec.text_field == "story"
+    assert spec.topic_field == "topic"
+
+    assert (
+        extract_row_text(
+            {"topic": "alien encounters", "story": "A silver starship descended over the crater."},
+            spec,
+        )
+        == "A silver starship descended over the crater."
+    )
+    assert (
+        extract_row_text(
+            {"topic": "school life", "story": "Tim forgot his lunchbox in the hallway."},
+            spec,
+        )
+        is None
+    )

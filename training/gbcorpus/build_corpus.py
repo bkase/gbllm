@@ -64,6 +64,50 @@ COSMOPEDIA_VALID_SUBSETS: tuple[str, ...] = (
 
 DEFAULT_COSMOPEDIA_SUBSETS: tuple[str, ...] = ("wikihow", "web_samples_v2")
 
+# Curated Sci-Fi, Fantasy, Mystery & Adventure topics from SimpleStories/SimpleStories
+# (drops mundane everyday topics like school life, sports, holidays, sibling rivalry).
+SCIFI_FANTASY_TOPICS: frozenset[str] = frozenset(
+    {
+        # Sci-Fi
+        "alien encounters",
+        "outer space",
+        "space exploration",
+        "robots and technology",
+        "time travel",
+        "virtual worlds",
+        "invisibility",
+        "superheroes",
+        "unusual vehicles",
+        # Fantasy & Myth
+        "enchanted forests",
+        "fairy tales",
+        "fantasy worlds",
+        "giant creatures",
+        "haunted places",
+        "magical lands",
+        "magical objects",
+        "miniature worlds",
+        "mystical creatures",
+        "royal kingdoms",
+        "shape-shifting",
+        "dream worlds",
+        "dinosaurs",
+        # Adventure & Mystery
+        "hidden treasures",
+        "island adventures",
+        "lost cities",
+        "lost civilizations",
+        "mysterious maps",
+        "pirates",
+        "riddles",
+        "secret societies",
+        "subterranean worlds",
+        "treasure hunts",
+        "undercover missions",
+        "underwater adventures",
+    }
+)
+
 
 @dataclass(frozen=True)
 class HFSourceSpec:
@@ -71,10 +115,32 @@ class HFSourceSpec:
 
     name: str
     repo_id: str
-    config_names: tuple[str, ...]
+    config_names: tuple[str | None, ...]
     split: str = "train"
     min_int_score: int | None = None
     is_wikipedia: bool = False
+    text_field: str = "text"
+    topic_field: str | None = None
+    allowed_topics: frozenset[str] | None = None
+
+
+def scifi_fantasy_hf_sources(
+    *,
+    allowed_topics: Iterable[str] = SCIFI_FANTASY_TOPICS,
+) -> dict[str, HFSourceSpec]:
+    """Return HuggingFace streaming spec for curated Sci-Fi & Fantasy stories."""
+    topics = frozenset(t.strip().lower() for t in allowed_topics if t.strip())
+    return {
+        "simple_stories_scifi_fantasy": HFSourceSpec(
+            name="simple_stories_scifi_fantasy",
+            repo_id="SimpleStories/SimpleStories",
+            config_names=(None,),
+            split="train",
+            text_field="story",
+            topic_field="topic",
+            allowed_topics=topics if topics else None,
+        ),
+    }
 
 
 def default_hf_sources(
@@ -126,7 +192,12 @@ def extract_row_text(row: dict, spec: HFSourceSpec) -> str | None:
         if raw_score is None or float(raw_score) < spec.min_int_score:
             return None
 
-    text = row.get("text")
+    if spec.topic_field is not None and spec.allowed_topics is not None:
+        raw_topic = row.get(spec.topic_field)
+        if not isinstance(raw_topic, str) or raw_topic.strip().lower() not in spec.allowed_topics:
+            return None
+
+    text = row.get(spec.text_field)
     if not isinstance(text, str) or not text:
         return None
 
@@ -619,6 +690,7 @@ def tokenize_text_split_dir(
 def build_hf_corpus(
     out_dir: str | Path,
     *,
+    preset: str = "general-knowledge",
     target_mb: float = 50.0,
     weights: dict[str, float] | None = None,
     val_fraction: float = 0.02,
@@ -634,13 +706,23 @@ def build_hf_corpus(
     log_every_docs: int = 1000,
 ) -> MixReport:
     """High-level entry point: stream from HuggingFace and build mixed corpus/dataset."""
-    mix_weights = dict(DEFAULT_MIX_WEIGHTS if weights is None else weights)
-    specs = default_hf_sources(
-        fineweb_min_score=fineweb_min_score,
-        fineweb_config=fineweb_config,
-        wiki_config=wiki_config,
-        cosmopedia_subsets=cosmopedia_subsets,
-    )
+    if preset == "scifi-fantasy":
+        specs = scifi_fantasy_hf_sources()
+        mix_weights = (
+            {name: 1.0 for name in specs} if weights is None else dict(weights)
+        )
+    elif preset == "general-knowledge":
+        mix_weights = dict(DEFAULT_MIX_WEIGHTS if weights is None else weights)
+        specs = default_hf_sources(
+            fineweb_min_score=fineweb_min_score,
+            fineweb_config=fineweb_config,
+            wiki_config=wiki_config,
+            cosmopedia_subsets=cosmopedia_subsets,
+        )
+    else:
+        raise ValueError(
+            f"unknown corpus preset {preset!r}; expected 'general-knowledge' or 'scifi-fantasy'"
+        )
     active_streams = {
         name: iter_hf_source(spec, shuffle_buffer=shuffle_buffer, seed=seed)
         for name, spec in specs.items()
@@ -671,9 +753,15 @@ def _main() -> None:
     import argparse
 
     ap = argparse.ArgumentParser(
-        description="Stream & mix FineWeb-Edu + Simple Wikipedia + Cosmopedia into ASCII corpus or uint16 .npy"
+        description="Stream & mix curated HuggingFace corpora into ASCII corpus or uint16 .npy"
     )
     ap.add_argument("--out", required=True, help="Output directory")
+    ap.add_argument(
+        "--preset",
+        choices=("general-knowledge", "scifi-fantasy"),
+        default="general-knowledge",
+        help="Corpus source preset",
+    )
     ap.add_argument("--target-mb", type=float, default=50.0, help="Target total corpus size in MB")
     ap.add_argument("--fineweb-weight", type=float, default=0.45)
     ap.add_argument("--wiki-weight", type=float, default=0.25)
@@ -702,7 +790,7 @@ def _main() -> None:
     ap.add_argument(
         "--prose-only",
         action="store_true",
-        help="Apply stricter encyclopedic prose filtering (reject list pages, geo stubs, bullet dumps)",
+        help="Apply stricter prose filtering (reject list pages, geo stubs, bullet dumps)",
     )
     ap.add_argument("--log-every-docs", type=int, default=1000)
     args = ap.parse_args()
@@ -710,15 +798,19 @@ def _main() -> None:
     model = BPEModel.load(args.tokenizer) if args.tokenizer else None
     write_text = True if (model is None or args.keep_text) else False
     subsets = [s.strip() for s in args.cosmopedia_subsets.split(",") if s.strip()]
-    weights = {
-        "fineweb_edu": args.fineweb_weight,
-        "simple_wiki": args.wiki_weight,
-        "cosmopedia": args.cosmopedia_weight,
-    }
+    weights = (
+        None
+        if args.preset == "scifi-fantasy"
+        else {
+            "fineweb_edu": args.fineweb_weight,
+            "simple_wiki": args.wiki_weight,
+            "cosmopedia": args.cosmopedia_weight,
+        }
+    )
     filter_cfg = (
         FilterConfig(
-            min_chars=350,
-            min_words=60,
+            min_chars=350 if args.preset == "general-knowledge" else 250,
+            min_words=60 if args.preset == "general-knowledge" else 45,
             min_alpha_ratio=0.72,
             max_digit_ratio=0.10,
             max_symbol_ratio=0.08,
@@ -730,6 +822,7 @@ def _main() -> None:
 
     report = build_hf_corpus(
         args.out,
+        preset=args.preset,
         target_mb=args.target_mb,
         weights=weights,
         val_fraction=args.val_fraction,
