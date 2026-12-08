@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+rom="${1:-$root/artifacts/builds/gbllm-gk-moe-d192x16-interactive.gb}"
+sym="${2:-${rom%.gb}.sym}"
+out="${3:-$root/.tmp/gk-moe-acceptance}"
+script="$root/scripts/review/gk-moe-acceptance/interactive-acceptance.js"
+materialize="$root/scripts/review/gk-moe-acceptance/materialize.py"
+debugger="$root/target/release/gbf-debug"
+
+if [[ ! -f "$rom" ]]; then
+  echo "interactive GK MoE ROM not found: $rom" >&2
+  exit 2
+fi
+if [[ ! -f "$sym" ]]; then
+  echo "interactive GK MoE symbols not found: $sym" >&2
+  exit 2
+fi
+
+cd "$root"
+cargo build --quiet --release -p gbf-debug
+mkdir -p "$out"
+
+"$debugger" init \
+  --rom "$rom" \
+  --sym "$sym" \
+  --out "$out/boot.gbsess" \
+  --replace-existing-out \
+  >"$out/init-envelope.json"
+
+"$debugger" exec \
+  --in "$out/boot.gbsess" \
+  --script "$script" \
+  --out "$out/accepted.gbsess" \
+  --timeout 3600 \
+  --emit-metrics \
+  --replace-existing-out \
+  >"$out/exec-envelope.json"
+
+python3 "$materialize" "$out/exec-envelope.json" "$out"
