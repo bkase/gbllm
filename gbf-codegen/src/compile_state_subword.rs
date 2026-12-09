@@ -69,7 +69,7 @@ impl StatefulSubwordProgram {
             return Err(InteractiveSubwordCompileError::UnsupportedProgram {
                 reason: format!(
                     "interactive subword profile requires a dense paged-vocabulary recurrent checkpoint \
-                     or production MoE paged checkpoint (d192/ff384/slots192/6blk, 2<=E<=16, V in {{1024, 2048}}); \
+                     or production MoE paged checkpoint (d192/ff in {{384, 512}}/slots192/6..=8blk, 2<=E<=28, V in {{1024, 2048}}); \
                      got d_model={} d_ff={} slots={} blocks={} experts={} vocab={} paging={:?}",
                     topology.d_model,
                     topology.d_ff,

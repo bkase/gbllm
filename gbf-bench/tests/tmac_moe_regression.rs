@@ -475,3 +475,114 @@ fn tmac_moe_e16_v2048_ternary_norm_high_id_is_bit_exact() {
         rom.bank_count, cycles, secs
     );
 }
+
+#[test]
+fn tmac_moe_e27_v1024_max_bank_tail_packed_gen_head_is_bit_exact_and_fast() {
+    let topo = StateTopology {
+        n_experts: 27,
+        ..StateTopology::D192_MOE
+    };
+    let input_id = 65usize; // 'A'
+    let base_ck = synthetic_ternary_norm_moe_state_checkpoint(topo, 0xE270);
+    let base_lowered = IntStateLoweredModel::lower(&base_ck).expect("E=27 base lowers");
+    let mut s = base_lowered.zero_state();
+    let base_trace = base_lowered.forward_at(input_id, &mut s);
+
+    // Force block 5 to select expert 26 (the highest expert index, residing in
+    // block 5's second scale bank and high ROMX banks > 255).
+    let mut stats = IntForwardStats::new();
+    let q5 = int_norm_quant24(&base_trace.block_residuals[4], &mut stats);
+    let mut w_tern = vec![0i8; topo.n_experts * topo.d_model];
+    for i in 0..topo.d_model {
+        w_tern[26 * topo.d_model + i] = if q5[i] > 0 {
+            1
+        } else if q5[i] < 0 {
+            -1
+        } else {
+            0
+        };
+    }
+    let router5 = TernaryNormRouter::new(topo.d_model, topo.n_experts, w_tern).expect("router5");
+    let ck = replace_block_router(&base_ck, 5, router5);
+    let lowered = IntStateLoweredModel::lower(&ck).expect("E=27 lowers");
+    let mut host_s = lowered.zero_state();
+    let host_trace = lowered.forward_at(input_id, &mut host_s);
+    assert_eq!(
+        host_trace.selected_experts[5], 26,
+        "block 5 must route to expert 26"
+    );
+
+    // 1. One-token poisoned-SRAM + $A000..$A0FF canary + bit-exact logits gate.
+    let one_rom = build_state_one_token_rom_with_paged_head_storage(
+        &lowered,
+        WeightLowering::TmacPacked,
+        PagedHeadStorage::SramFull,
+    )
+    .expect("E=27 V=1024 TmacPacked one-token ROM builds");
+    assert!(
+        one_rom.bank_count <= 512,
+        "E=27 one-token banks={}",
+        one_rom.bank_count
+    );
+    let cycles = run_poisoned_sram_one_token_gate(&one_rom, &lowered, input_id);
+    let secs = cycles as f64 / DMG_M_CYCLES_PER_SECOND as f64;
+    eprintln!(
+        "TmacPacked E=27 V=1024 ternary_norm one-token: {} banks, {} M-cycles ({:.2} s/tok)",
+        one_rom.bank_count, cycles, secs
+    );
+
+    // 2. Full interactive typed subword shell multi-token generation gate
+    // (exercises hybrid generated + packed tied-head tiles AND shared-bank tail placement).
+    let (bpe, id_bytes, merges) = synthetic_bpe(topo.vocab);
+    let cfg = SamplerConfig::from_temperature(4, lowered.logit_dequant_step(), 0.6)
+        .expect("valid sampler");
+    let shell_rom =
+        build_state_subword_shell_rom(&lowered, &cfg, 2, &subword_font_tiles(), &id_bytes, &merges)
+            .expect("E=27 V=1024 interactive subword shell ROM builds within 512 banks");
+    assert_eq!(shell_rom.weight_lowering, WeightLowering::TmacPacked);
+    assert_eq!(shell_rom.paged_head_storage, PagedHeadStorage::SramFull);
+    assert!(
+        shell_rom.bank_count <= 512,
+        "E=27 shell banks={}",
+        shell_rom.bank_count
+    );
+    let session = run_typed_subword_shell_session(&shell_rom, &lowered, &cfg, &bpe, &id_bytes, "A")
+        .expect("interactive E=27 shell session runs");
+    assert!(session.rng_seed_initialized, "RNG seed initialized");
+    assert!(session.prompt_bytes_match, "typed prompt bytes match");
+    assert!(session.prompt_echo_ok, "prompt echo matches");
+    assert!(session.tokenization_matches, "on-device BPE matches host");
+    assert!(
+        session.generation.sequence_matches,
+        "sampled multi-token IDs match host bit-for-bit"
+    );
+    assert!(
+        session.generation.transcript_bg_ok,
+        "rendered transcript BG matches host: {:?}",
+        session.generation.bg_first_mismatch
+    );
+    assert!(session.returned_to_idle, "shell returned to idle");
+    assert!(session.prompt_reset_ok, "prompt reset after generation");
+    assert!(
+        session.host_poke_addresses.is_empty(),
+        "zero host pokes during interactive session: {:?}",
+        session.host_poke_addresses
+    );
+    let steady_cycles = *session
+        .generation
+        .generation_m_cycles
+        .last()
+        .expect("generation cycles recorded");
+    let steady_secs = steady_cycles as f64 / DMG_M_CYCLES_PER_SECOND as f64;
+    eprintln!(
+        "TmacPacked E=27 shell ({} banks): warmup = {:.2} s/tok, steady = {} M-cycles ({:.2} s/tok)",
+        shell_rom.bank_count,
+        session.generation.warmup_m_cycles[0] as f64 / DMG_M_CYCLES_PER_SECOND as f64,
+        steady_cycles,
+        steady_secs,
+    );
+    assert!(
+        steady_secs <= 12.5,
+        "E=27 steady DMG latency {steady_secs:.2} s/tok exceeded 12.5 s/tok target"
+    );
+}

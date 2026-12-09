@@ -18,7 +18,10 @@ use gbf_emu::{
     BootMode, CycleBudget, DMG_FRAME_CLOCK_CYCLES, DeterminismPolicy, Emulator, RunOutcome,
     StepOutcome, TraceDropPolicy,
 };
-use gbf_kernel::asm_impl_state::{S_INPUT_ADDR, WeightLowering, build_state_one_token_rom_debug};
+use gbf_kernel::asm_impl_state::{
+    PagedHeadStorage, S_INPUT_ADDR, WeightLowering, build_state_one_token_rom_debug,
+    build_state_one_token_rom_debug_with_paged_head_storage,
+};
 use gbf_kernel::state_model_ref::IntStateLoweredModel;
 use std::path::PathBuf;
 
@@ -26,13 +29,24 @@ const DMG_M_CYCLES_PER_SECOND: u64 = 1_048_576;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+    let tmac_sram = args.iter().any(|a| a == "--tmac-sram");
     let export_dir = args
-        .get(1)
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
         .map_or_else(|| D192_REAL_EXPORT_DIR.to_owned(), Clone::clone);
 
     let bundle = load_state_checkpoint(&PathBuf::from(&export_dir))?;
     let lowered = IntStateLoweredModel::lower(&bundle.checkpoint)?;
-    let (rom, labels) = build_state_one_token_rom_debug(&lowered, WeightLowering::V3)?;
+    let (rom, labels) = if tmac_sram {
+        build_state_one_token_rom_debug_with_paged_head_storage(
+            &lowered,
+            WeightLowering::TmacPacked,
+            PagedHeadStorage::SramFull,
+        )?
+    } else {
+        build_state_one_token_rom_debug(&lowered, WeightLowering::V3)?
+    };
     // Sorted (addr, name) for nearest-label-below lookups on a driver PC.
     let mut sym: Vec<(u16, String)> = labels
         .into_iter()

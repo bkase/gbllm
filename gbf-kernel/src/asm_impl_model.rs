@@ -692,6 +692,36 @@ pub(crate) fn emit_mul16x8(asm: &mut ModelAsm) {
 /// `mul16`: BC x DE -> MUL_R (u32 LE). Preserves DE; clobbers A, BC, HL.
 pub(crate) fn emit_mul16(asm: &mut ModelAsm) {
     asm.label("mul16");
+    // Fast path: 99.9%+ of Q8.8 scales fit in one byte (`D == 0`), so compute
+    // `E * BC` via a single `mul16x8` instead of two calls + 32-bit shift-add.
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::NZ), "mul16_wide");
+    asm.i(Instr::Push {
+        src: Reg16Stack::DE,
+    });
+    ld_rr(asm, Reg8::A, Reg8::E);
+    ld_rr(asm, Reg8::D, Reg8::B);
+    ld_rr(asm, Reg8::E, Reg8::C);
+    asm.call("mul16x8");
+    ld_rr(asm, Reg8::A, Reg8::L);
+    a_to(asm, MUL_R);
+    ld_rr(asm, Reg8::A, Reg8::H);
+    a_to(asm, MUL_R + 1);
+    ld_rr(asm, Reg8::A, Reg8::C);
+    a_to(asm, MUL_R + 2);
+    asm.i(Instr::XorA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    a_to(asm, MUL_R + 3);
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::DE,
+    });
+    asm.i(Instr::Ret { cond: None });
+
+    asm.label("mul16_wide");
     asm.i(Instr::Push {
         src: Reg16Stack::BC,
     });

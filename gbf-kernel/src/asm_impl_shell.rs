@@ -78,7 +78,7 @@ use crate::asm_impl_state::{
     PagedHeadStorage, S_INPUT_ADDR, S_RNG_ADDR, S_SAMPLED_ADDR, S_STACK_TOP, ShellWram,
     StateWramLayout, WeightLowering, assemble_state_rom, emit_sram_init, emit_state_forward_body,
     emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
-    plan_state_rom_with_paged_head_storage, set_bank,
+    plan_state_rom_with_extra_lengths, plan_state_rom_with_paged_head_storage, set_bank,
 };
 use crate::state_model_ref::IntStateLoweredModel;
 
@@ -2976,9 +2976,10 @@ pub fn build_state_subword_shell_rom_with_seed(
 /// Admits:
 /// - Any dense `LogitPaging::Paged` topology (existing behavior; `V3` lowering).
 /// - Production MoE `LogitPaging::Paged` topologies (`d_model == 192`,
-///   `d_ff == 384`, `state_slots == 192`, `n_blocks == 6`, `2 <= n_experts <= 16`,
-///   `vocab in {1024, 2048}`), which automatically select
-///   `WeightLowering::TmacPacked + PagedHeadStorage::SramFull`.
+///   `d_ff in {384, 512}`, `state_slots == 192`, `6 <= n_blocks <= 8`,
+///   `2 <= n_experts <= 28`, `vocab in {1024, 2048}`), which automatically
+///   select `WeightLowering::TmacPacked + PagedHeadStorage::SramFull` (bank
+///   budget `<= 512` is enforced by the ROM planner).
 #[must_use]
 pub fn is_supported_interactive_subword_topology(t: crate::state_model_ref::StateTopology) -> bool {
     if t.logit_paging != crate::state_model_ref::LogitPaging::Paged {
@@ -2988,10 +2989,10 @@ pub fn is_supported_interactive_subword_topology(t: crate::state_model_ref::Stat
         return true;
     }
     t.d_model == 192
-        && t.d_ff == 384
+        && matches!(t.d_ff, 384 | 512)
         && t.state_slots == 192
-        && t.n_blocks == 6
-        && (2..=16).contains(&t.n_experts)
+        && (6..=8).contains(&t.n_blocks)
+        && (2..=28).contains(&t.n_experts)
         && matches!(t.vocab, 1024 | 2048)
 }
 
@@ -3029,7 +3030,7 @@ fn build_state_subword_shell_rom_impl(
         return Err(ModelRomError::UnsupportedTopology {
             detail: format!(
                 "interactive subword shell requires a dense Paged model or production MoE Paged model \
-                 (d192/ff384/slots192/6blk, 2<=E<=16, V in {{1024, 2048}}); got d_model={} d_ff={} \
+                 (d192/ff in {{384, 512}}/slots192/6..=8blk, 2<=E<=28, V in {{1024, 2048}}); got d_model={} d_ff={} \
                  slots={} blocks={} experts={} vocab={} paging={:?}",
                 t.d_model, t.d_ff, t.state_slots, t.n_blocks, t.n_experts, t.vocab, t.logit_paging
             ),
@@ -3065,23 +3066,23 @@ fn build_state_subword_shell_rom_impl(
             subword_demo_paged_head_storage(t, &layout),
         )
     };
-    // UI + tokenizer + id_bytes banks follow the model tables.
-    let extra_banks = 2 + geom.bank_count;
-    let plan = plan_state_rom_with_paged_head_storage(
-        model,
-        layout,
-        extra_banks,
-        lowering,
-        true,
-        storage,
-    )?;
-    let ui_bank = plan.extras_bank0();
-    let tokenizer_bank = ui_bank + 1;
-    let id_bytes_bank0 = tokenizer_bank + 1;
+    // UI + tokenizer + id_bytes banks follow the model tables. Build UI and
+    // tokenizer banks first so their exact lengths are visible to the
+    // generated-head tail packer (neither depends on bank numbering).
     let (ui_bytes, ui) = build_subword_shell_ui_bank(font_tiles, sh, tw)?;
     let ui_bank_bytes = ui_bytes.len();
     let (tokenizer_bytes, tokenizer_entry) = build_subword_tokenizer_bank(sh, tw, merges)?;
     let tokenizer_bank_bytes = tokenizer_bytes.len();
+    let extra_banks = 2 + geom.bank_count;
+    let mut extra_lengths = Vec::with_capacity(extra_banks);
+    extra_lengths.push(ui_bank_bytes);
+    extra_lengths.push(tokenizer_bank_bytes);
+    extra_lengths.extend(id_bytes_banks.iter().map(Vec::len));
+    let plan =
+        plan_state_rom_with_extra_lengths(model, layout, &extra_lengths, lowering, true, storage)?;
+    let ui_bank = plan.extras_bank0();
+    let tokenizer_bank = ui_bank + 1;
+    let id_bytes_bank0 = tokenizer_bank + 1;
 
     let id_log_rpb = geom.rows_per_bank.trailing_zeros();
     let id_log_stride = geom.stride.trailing_zeros();
@@ -4181,11 +4182,11 @@ mod tests {
         );
 
         // Unsupported MoE topologies are rejected cleanly.
-        let bad_e17 = crate::state_model_ref::StateTopology {
-            n_experts: 17,
+        let bad_e29 = crate::state_model_ref::StateTopology {
+            n_experts: 29,
             ..crate::state_model_ref::StateTopology::D192_MOE
         };
-        assert!(!is_supported_interactive_subword_topology(bad_e17));
+        assert!(!is_supported_interactive_subword_topology(bad_e29));
         let bad_v512 = crate::state_model_ref::StateTopology {
             vocab: 512,
             ..crate::state_model_ref::StateTopology::D192_MOE
