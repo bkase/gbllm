@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground);
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr !important; }
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 8px);
+    padding: 14px 16px;
+  }
+  .kpi {
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+  }
+  .kpi-val {
+    font-family: var(--font-mono, monospace);
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--foreground);
+  }
+  .kpi-sub {
+    font-size: 11px;
+    margin-top: 2px;
+    color: var(--success, var(--chart-2));
+    font-family: var(--font-mono, monospace);
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 3px 0;
+  }
+  .card-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin: 0 0 10px 0;
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-top: 6px;
+  }
+  .legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  svg text {
+    font-family: var(--font-sans, system-ui, sans-serif);
+    fill: var(--foreground);
+  }
+  svg .mono {
+    font-family: var(--font-mono, monospace);
+  }
+  svg .muted {
+    fill: var(--muted-foreground);
+  }
+  svg .gridline {
+    stroke: var(--border);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+  }
+  svg .axis {
+    stroke: var(--border);
+    stroke-width: 1.2;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="kpi-grid">
+    <div class="card kpi">
+      <div class="kpi-label">Champion Val CE</div>
+      <div class="kpi-val">1.8118</div>
+      <div class="kpi-sub">-0.099 nats vs E27 prod</div>
+    </div>
+    <div class="card kpi">
+      <div class="kpi-label">Bits / Raw-Byte</div>
+      <div class="kpi-val">0.8479</div>
+      <div class="kpi-sub">-5.2% (43% train steps)</div>
+    </div>
+    <div class="card kpi">
+      <div class="kpi-label">Recall CE (16–63)</div>
+      <div class="kpi-val">2.951</div>
+      <div class="kpi-sub">-1.213 nats vs E27 prod</div>
+    </div>
+    <div class="card kpi">
+      <div class="kpi-label">Modeled DMG Speed</div>
+      <div class="kpi-val">10.01s</div>
+      <div class="kpi-sub">-0.61s/tok · 508/512 bk</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">Dense d192 Ablation Map (3,000-step Hard QAT vs Baseline 2.4346 nats / 4.731 rec16)</div>
+    <div class="card-sub">Left bars: improvement in overall Val CE (nats, negative = better). Right bars: improvement in mid-range entity recall CE 16–63 (nats, negative = better).</div>
+    <div id="chart-ablation" style="height: 292px; width: 100%;"></div>
+    <div class="legend">
+      <span><i class="dot" style="background: var(--chart-1);"></i> Δ Val CE (better &lt; 0)</span>
+      <span><i class="dot" style="background: var(--chart-2);"></i> Δ Recall 16–63 CE (better &lt; 0)</span>
+      <span><i class="dot" style="background: var(--destructive);"></i> Regressed (&gt; 0)</span>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="card-title">MoE Pareto Frontier: Intelligence vs DMG Speed</div>
+      <div class="card-sub">Lower &amp; left = smarter and faster (5-block E=27 Champion strictly dominates production E=27).</div>
+      <div id="chart-pareto" style="height: 220px; width: 100%;"></div>
+      <div class="legend">
+        <span><i class="dot" style="background: var(--chart-2); border-radius: 50%;"></i> Champion E=27 (12k)</span>
+        <span><i class="dot" style="background: var(--warning, var(--chart-4)); border-radius: 50%;"></i> Prod E=27 (28k)</span>
+        <span><i class="dot" style="background: var(--chart-1); border-radius: 50%;"></i> Wave 3A E=8 (3k)</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Fresh-Window Position Curve (Tokens 0 → 255)</div>
+      <div class="card-sub">Warm-start ROM constant fixes cold-start and beats production from token 4 onward.</div>
+      <div id="chart-pos" style="height: 220px; width: 100%;"></div>
+      <div class="legend">
+        <span><i class="dot" style="background: var(--chart-2);"></i> Champion (warm ROM)</span>
+        <span><i class="dot" style="background: var(--destructive);"></i> Champion (zero state)</span>
+        <span><i class="dot" style="background: var(--warning, var(--chart-4));"></i> Prod E=27 (fresh)</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const ns = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, text) {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  // --- Chart 1: Dense Ablation Split Diverging Bars ---
+  const data1 = [
+    { name: "Hopfield + CopyPtr L128", dce: -0.1189, drec: -0.796 },
+    { name: "Hopfield a2 Dual-Read L64", dce: -0.0751, drec: -0.469 },
+    { name: "Hopfield a0 L128 (9 KiB)", dce: -0.0657, drec: -0.802 },
+    { name: "MT4 2-Layer State (blk 0+3)", dce: -0.0591, drec: -0.152 },
+    { name: "CopyPtr L128 (2.3 KiB WRAM)", dce: -0.0507, drec: -0.812 },
+    { name: "CopyPtr L64 (1.2 KiB WRAM)", dce: -0.0276, drec: -0.854 },
+    { name: "Extended Decays (0 HW cost)", dce: -0.0097, drec: -0.255 },
+    { name: "C2 Product-Key ROM SDM", dce: +0.0031, drec:  0.000 },
+    { name: "VSA A2 Selective Overwrite", dce: +0.2246, drec: +0.494 },
+    { name: "VSA A1c Bipolar + Permute", dce: +0.3038, drec: +0.469 },
+  ];
+
+  const c1 = document.getElementById("chart-ablation");
+  const W1 = 680, H1 = 292;
+  const svg1 = el("svg", { viewBox: `0 0 ${W1} ${H1}`, width: "100%", height: H1 });
+  const labelW = 195;
+  const ceZero = 305, ceScale = 440; // -0.15 -> left, +0.32 -> right (clamp visual)
+  const recZero = 565, recScale = 105; // -0.90 -> left, +0.55 -> right
+  const topPad = 24, rowH = 25;
+
+  svg1.appendChild(el("text", { x: ceZero, y: 14, "text-anchor": "middle", "font-size": 10.5, class: "muted" }, "Δ Val CE (nats)"));
+  svg1.appendChild(el("text", { x: recZero - 20, y: 14, "text-anchor": "middle", "font-size": 10.5, class: "muted" }, "Δ Recall 16–63 (nats)"));
+  svg1.appendChild(el("line", { x1: ceZero, y1: topPad - 4, x2: ceZero, y2: H1 - 8, class: "axis" }));
+  svg1.appendChild(el("line", { x1: recZero, y1: topPad - 4, x2: recZero, y2: H1 - 8, class: "axis" }));
+
+  data1.forEach((d, i) => {
+    const y = topPad + i * rowH;
+    svg1.appendChild(el("text", { x: labelW - 8, y: y + 14, "text-anchor": "end", "font-size": 11 }, d.name));
+
+    // CE bar (clamped to max +0.18 visual width to keep left side readable, with label)
+    const ceClamped = Math.max(-0.14, Math.min(0.18, d.dce));
+    const ceW = Math.abs(ceClamped) * ceScale;
+    const ceX = ceClamped < 0 ? ceZero - ceW : ceZero;
+    const ceColor = d.dce <= 0 ? "var(--chart-1)" : "var(--destructive)";
+    svg1.appendChild(el("rect", { x: ceX, y: y + 4, width: Math.max(2, ceW), height: 13, rx: 2.5, fill: ceColor, opacity: 0.9 }));
+    const ceTxtX = d.dce <= 0 ? ceX - 4 : ceX + ceW + 4;
+    const ceAnchor = d.dce <= 0 ? "end" : "start";
+    svg1.appendChild(el("text", {
+      x: ceTxtX, y: y + 14, "text-anchor": ceAnchor, "font-size": 10, class: "mono muted"
+    }, (d.dce > 0 ? "+" : "") + d.dce.toFixed(3)));
+
+    // Recall bar
+    const recW = Math.abs(d.drec) * recScale;
+    const recX = d.drec < 0 ? recZero - recW : recZero;
+    const recColor = d.drec <= 0 ? "var(--chart-2)" : "var(--destructive)";
+    svg1.appendChild(el("rect", { x: recX, y: y + 4, width: Math.max(2, recW), height: 13, rx: 2.5, fill: recColor, opacity: 0.9 }));
+    const recTxtX = d.drec <= 0 ? recX - 4 : recX + recW + 4;
+    const recAnchor = d.drec <= 0 ? "end" : "start";
+    svg1.appendChild(el("text", {
+      x: recTxtX, y: y + 14, "text-anchor": recAnchor, "font-size": 10, class: "mono muted"
+    }, (d.drec > 0 ? "+" : "") + d.drec.toFixed(2)));
+  });
+  c1.appendChild(svg1);
+
+  // --- Chart 2: Pareto Frontier (DMG s/tok vs Val CE) ---
+  const c2 = document.getElementById("chart-pareto");
+  const W2 = 320, H2 = 220;
+  const svg2 = el("svg", { viewBox: `0 0 ${W2} ${H2}`, width: "100%", height: H2 });
+  const m2 = { l: 42, r: 16, t: 16, b: 34 };
+  const xMin2 = 8.2, xMax2 = 12.6, yMin2 = 1.76, yMax2 = 2.22;
+  const sx2 = v => m2.l + (v - xMin2) / (xMax2 - xMin2) * (W2 - m2.l - m2.r);
+  const sy2 = v => m2.t + (v - yMin2) / (yMax2 - yMin2) * (H2 - m2.t - m2.b);
+
+  [1.80, 1.90, 2.00, 2.10, 2.20].forEach(yv => {
+    const y = sy2(yv);
+    svg2.appendChild(el("line", { x1: m2.l, y1: y, x2: W2 - m2.r, y2: y, class: "gridline" }));
+    svg2.appendChild(el("text", { x: m2.l - 6, y: y + 3.5, "text-anchor": "end", "font-size": 9.5, class: "mono muted" }, yv.toFixed(2)));
+  });
+  [8.5, 9.5, 10.5, 11.5, 12.5].forEach(xv => {
+    const x = sx2(xv);
+    svg2.appendChild(el("line", { x1: x, y1: m2.t, x2: x, y2: H2 - m2.b, class: "gridline" }));
+    svg2.appendChild(el("text", { x, y: H2 - m2.b + 13, "text-anchor": "middle", "font-size": 9.5, class: "mono muted" }, xv.toFixed(1) + "s"));
+  });
+  svg2.appendChild(el("text", { x: (m2.l + W2 - m2.r)/2, y: H2 - 4, "text-anchor": "middle", "font-size": 10, class: "muted" }, "DMG Steady Latency (s/tok, E=27/26 scale)"));
+
+  // Arrow showing Prod E=27 -> Champion E=27 win
+  svg2.appendChild(el("line", {
+    x1: sx2(10.614), y1: sy2(1.9110),
+    x2: sx2(10.007) + 6, y2: sy2(1.8118) + 6,
+    stroke: "var(--chart-2)", "stroke-width": 1.8, "stroke-dasharray": "3 2"
+  }));
+
+  const pts = [
+    { x: 8.541, y: 2.1769, lbl: "b5_ctrl (E8)", col: "var(--chart-1)", dx: 6, dy: -4, an: "start" },
+    { x: 8.748, y: 2.1492, lbl: "b5_fast (E8)", col: "var(--chart-1)", dx: 6, dy: 4, an: "start" },
+    { x: 9.819, y: 2.0823, lbl: "b5_split (E8)", col: "var(--chart-1)", dx: 6, dy: -4, an: "start" },
+    { x: 10.007, y: 2.0734, lbl: "b5_s128 (E8)", col: "var(--chart-1)", dx: 6, dy: 10, an: "start" },
+    { x: 12.076, y: 2.0364, lbl: "b6_max (E8)", col: "var(--chart-1)", dx: -6, dy: -6, an: "end" },
+    { x: 10.614, y: 1.9110, lbl: "Prod E27 (28k)", col: "var(--warning, var(--chart-4))", dx: 6, dy: 4, an: "start", r: 5.5 },
+    { x: 10.007, y: 1.8118, lbl: "Champion E27 (12k)", col: "var(--chart-2)", dx: -6, dy: -6, an: "end", r: 6.5 },
+  ];
+  pts.forEach(p => {
+    const cx = sx2(p.x), cy = sy2(p.y);
+    svg2.appendChild(el("circle", { cx, cy, r: p.r || 4.2, fill: p.col, stroke: "var(--card)", "stroke-width": 1.5 }));
+    svg2.appendChild(el("text", { x: cx + p.dx, y: cy + p.dy, "text-anchor": p.an, "font-size": 9.5, "font-weight": p.r > 5 ? "600" : "400" }, p.lbl));
+  });
+  c2.appendChild(svg2);
+
+  // --- Chart 3: Position CE Curve (0-3 through 128-255) ---
+  const c3 = document.getElementById("chart-pos");
+  const W3 = 320, H3 = 220;
+  const svg3 = el("svg", { viewBox: `0 0 ${W3} ${H3}`, width: "100%", height: H3 });
+  const m3 = { l: 38, r: 14, t: 16, b: 34 };
+  const buckets = ["0–3", "4–7", "8–15", "16–31", "32–63", "64–127", "128–255"];
+  const sProd = [4.945, 2.788, 2.137, 1.960, 1.925, 1.904, 1.908];
+  const sCold = [5.253, 4.564, 3.907, 2.972, 2.152, 1.860, 1.810];
+  const sWarm = [4.162, 2.623, 2.213, 2.008, 1.905, 1.822, 1.806];
+
+  const sx3 = i => m3.l + i / (buckets.length - 1) * (W3 - m3.l - m3.r);
+  const yMin3 = 1.6, yMax3 = 5.5;
+  const sy3 = v => H3 - m3.b - (v - yMin3) / (yMax3 - yMin3) * (H3 - m3.t - m3.b);
+
+  [2.0, 3.0, 4.0, 5.0].forEach(yv => {
+    const y = sy3(yv);
+    svg3.appendChild(el("line", { x1: m3.l, y1: y, x2: W3 - m3.r, y2: y, class: "gridline" }));
+    svg3.appendChild(el("text", { x: m3.l - 6, y: y + 3.5, "text-anchor": "end", "font-size": 9.5, class: "mono muted" }, yv.toFixed(1)));
+  });
+  buckets.forEach((b, i) => {
+    const x = sx3(i);
+    svg3.appendChild(el("text", { x, y: H3 - m3.b + 13, "text-anchor": "middle", "font-size": 8.5, class: "mono muted" }, b));
+  });
+  svg3.appendChild(el("text", { x: (m3.l + W3 - m3.r)/2, y: H3 - 4, "text-anchor": "middle", "font-size": 10, class: "muted" }, "Token Position Bucket (Fresh Window CE)"));
+
+  function drawSeries(vals, color, dash) {
+    const d = vals.map((v, i) => `${i === 0 ? "M" : "L"} ${sx3(i).toFixed(1)} ${sy3(v).toFixed(1)}`).join(" ");
+    svg3.appendChild(el("path", { d, fill: "none", stroke: color, "stroke-width": 2.2, "stroke-dasharray": dash || "" }));
+    vals.forEach((v, i) => {
+      svg3.appendChild(el("circle", { cx: sx3(i), cy: sy3(v), r: 3, fill: color }));
+    });
+  }
+  drawSeries(sCold, "var(--destructive)", "4 2");
+  drawSeries(sProd, "var(--warning, var(--chart-4))", "");
+  drawSeries(sWarm, "var(--chart-2)", "");
+
+  // End labels
+  svg3.appendChild(el("text", { x: sx3(6) - 2, y: sy3(1.908) - 6, "text-anchor": "end", "font-size": 9, class: "mono" }, "1.91"));
+  svg3.appendChild(el("text", { x: sx3(6) - 2, y: sy3(1.806) + 12, "text-anchor": "end", "font-size": 9, "font-weight": "600", class: "mono" }, "1.81"));
+
+  c3.appendChild(svg3);
+})();
+</script>
+</body>
+</html>

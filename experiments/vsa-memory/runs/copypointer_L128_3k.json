@@ -1,0 +1,820 @@
+{
+  "name": "copypointer_L128_3k",
+  "cfg_meta": {
+    "kind": "CopyPointerGBModel",
+    "track": "copy-pointer",
+    "model": {
+      "d_model": 192,
+      "d_ff": 384,
+      "n_blocks": 6,
+      "state_slots": 192,
+      "n_experts": 1,
+      "vocab": 1024,
+      "router_rank": null,
+      "router_type": "rank2_fp32",
+      "router_temperature": 1.0,
+      "router_st_gate": false,
+      "qat_weights": false,
+      "qat_acts": false,
+      "lambda_zrouter": 0.001,
+      "lambda_balance": 0.01
+    },
+    "hopfield": {
+      "cache_len": 64,
+      "key_bits": 192,
+      "val_dim": 48,
+      "n_heads": 1,
+      "retrieval": "softmax_lut",
+      "topk": 4,
+      "use_recency_bias": true,
+      "recency_init": "zeros",
+      "include_self": true,
+      "always_binary_kq": false,
+      "presign_gain": 1.0,
+      "beta_init": null,
+      "lut_units": 32,
+      "out_init_scale": 1.0,
+      "hopfield_after_blocks": [],
+      "shared_kv_read_after_blocks": [],
+      "use_state_block": true
+    },
+    "copy_pointer": {
+      "cache_len": 128,
+      "key_bits": 128,
+      "vocab": 1024,
+      "topk": 8,
+      "tied_qk": false,
+      "use_recency_bias": true,
+      "beta_init": null,
+      "null_init": 3.0,
+      "scale_init": 2.0,
+      "lut_units": 32,
+      "presign_gain": 1.0,
+      "always_binary_kq": false
+    },
+    "copy_budget": {
+      "slot_bytes": 18,
+      "ring_bytes": 2304,
+      "meta_bytes": 19,
+      "wram_bytes_total": 2323,
+      "stock_wram_free": 2496,
+      "fits_stock_wram": true,
+      "extra_sram_banks": 0,
+      "rom_table_bytes": 645,
+      "rom_proj_bytes_2bit": 12288,
+      "ternary_macs_per_token": 49152,
+      "xor_popcount_byte_ops_per_token": 2048,
+      "lut_lookups_per_token": 9,
+      "logit_adds_per_token": 8
+    }
+  },
+  "status": "ok",
+  "hparams": {
+    "steps": 3000,
+    "seq_len": 256,
+    "lanes": 64,
+    "lr_peak": 0.0025,
+    "warmup_frac": 0.35,
+    "seed": 0,
+    "distill": true,
+    "aux_weight": 1.0,
+    "eval_every": 500,
+    "lr_warmup_steps": 200,
+    "hard_lr_floor_mult": 0.1,
+    "distill_temperature": 2.0,
+    "distill_weight_start": 0.5,
+    "distill_weight_end": 0.65,
+    "weight_decay": 0.01,
+    "grad_clip": 1.0,
+    "ternary_calib_delta": 0.7,
+    "eval_batches": 40,
+    "teacher": "/home/bkase/gbllm-spark/training/artifacts/teacher_scifi_tx640",
+    "dataset": "/home/bkase/gbllm-spark/training/artifacts/ds_scifi_1024"
+  },
+  "param_count": 1208451,
+  "has_qat": true,
+  "verify": {
+    "hard_qat": true,
+    "causal_ok": true,
+    "max_future_leak": 0.0,
+    "min_input_effect": 1.7213186025619507,
+    "parity_ok": true,
+    "parity_max_diff": 0.0,
+    "final_state_max_diff": 0.0,
+    "atol": 0.001,
+    "batch": 2,
+    "seq_len": 32,
+    "ok": true
+  },
+  "schedule": {
+    "total_steps": 3000,
+    "warmup_frac": 0.35,
+    "lr_peak": 0.0025,
+    "lr_warmup_steps": 200,
+    "hard_lr_floor_mult": 0.1,
+    "distill_weight_start": 0.5,
+    "distill_weight_end": 0.65,
+    "hard_start_step": 1050
+  },
+  "lock_wait_s": 743.0801513195038,
+  "pre_flip": {
+    "step": 1050,
+    "val_ce": 2.2910159707069395,
+    "bpb": 1.0721292903467303
+  },
+  "peak_mem_gb": 2.347644416,
+  "train_seconds": 767.8625671863556,
+  "steps_done": 3000,
+  "steps_per_s": 3.90694914454909,
+  "tokens_per_s": 64011.45478429229,
+  "train_log": [
+    {
+      "step": 50,
+      "lr": 0.000625,
+      "qat": false,
+      "loss": 12.68566162109375,
+      "ce": 6.383428955078125,
+      "kl": 12.604464111328125,
+      "aux": 0.0
+    },
+    {
+      "step": 100,
+      "lr": 0.00125,
+      "qat": false,
+      "loss": 9.66562744140625,
+      "ce": 4.918099365234375,
+      "kl": 9.495057373046874,
+      "aux": 0.0
+    },
+    {
+      "step": 150,
+      "lr": 0.001875,
+      "qat": false,
+      "loss": 6.7287646484375,
+      "ce": 3.674647216796875,
+      "kl": 6.1082305908203125,
+      "aux": 0.0
+    },
+    {
+      "step": 200,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 5.4229931640625,
+      "ce": 3.197467041015625,
+      "kl": 4.4510498046875,
+      "aux": 0.0
+    },
+    {
+      "step": 250,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.779949035644531,
+      "ce": 2.9488525390625,
+      "kl": 3.662195129394531,
+      "aux": 0.0
+    },
+    {
+      "step": 300,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.429971618652344,
+      "ce": 2.800615234375,
+      "kl": 3.258713684082031,
+      "aux": 0.0
+    },
+    {
+      "step": 350,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.181588134765625,
+      "ce": 2.688070068359375,
+      "kl": 2.987035827636719,
+      "aux": 0.0
+    },
+    {
+      "step": 400,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.028188781738281,
+      "ce": 2.62016845703125,
+      "kl": 2.8160415649414063,
+      "aux": 0.0
+    },
+    {
+      "step": 450,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.90962158203125,
+      "ce": 2.560666809082031,
+      "kl": 2.697908935546875,
+      "aux": 0.0
+    },
+    {
+      "step": 500,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.8066561889648436,
+      "ce": 2.507115478515625,
+      "kl": 2.5990805053710937,
+      "aux": 0.0
+    },
+    {
+      "step": 550,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.7352560424804686,
+      "ce": 2.4777711486816405,
+      "kl": 2.514969940185547,
+      "aux": 0.0
+    },
+    {
+      "step": 600,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.669951171875,
+      "ce": 2.4459797668457033,
+      "kl": 2.4479440307617186,
+      "aux": 0.0
+    },
+    {
+      "step": 650,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.6151300048828126,
+      "ce": 2.4181561279296875,
+      "kl": 2.39394775390625,
+      "aux": 0.0
+    },
+    {
+      "step": 700,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.5578652954101564,
+      "ce": 2.3926881408691405,
+      "kl": 2.3303541564941406,
+      "aux": 0.0
+    },
+    {
+      "step": 750,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.5367776489257814,
+      "ce": 2.3843124389648436,
+      "kl": 2.304931640625,
+      "aux": 0.0
+    },
+    {
+      "step": 800,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.4914093017578125,
+      "ce": 2.3584242248535157,
+      "kl": 2.2659701538085937,
+      "aux": 0.0
+    },
+    {
+      "step": 850,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.4629220581054687,
+      "ce": 2.3474497985839844,
+      "kl": 2.2309443664550783,
+      "aux": 0.0
+    },
+    {
+      "step": 900,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.411357116699219,
+      "ce": 2.3156564331054685,
+      "kl": 2.1913998413085936,
+      "aux": 0.0
+    },
+    {
+      "step": 950,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.395960693359375,
+      "ce": 2.308884582519531,
+      "kl": 2.174152526855469,
+      "aux": 0.0
+    },
+    {
+      "step": 1000,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.368016357421875,
+      "ce": 2.295546417236328,
+      "kl": 2.1449404907226564,
+      "aux": 0.0
+    },
+    {
+      "step": 1050,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.35346435546875,
+      "ce": 2.289218292236328,
+      "kl": 2.1284916687011717,
+      "aux": 0.0
+    },
+    {
+      "step": 1100,
+      "lr": 0.0024964963585417804,
+      "qat": true,
+      "loss": 5.0590362548828125,
+      "ce": 3.0865203857421877,
+      "kl": 3.9322378540039065,
+      "aux": 0.0
+    },
+    {
+      "step": 1150,
+      "lr": 0.0024857208428451837,
+      "qat": true,
+      "loss": 4.191468811035156,
+      "ce": 2.6886993408203126,
+      "kl": 2.971535339355469,
+      "aux": 0.0
+    },
+    {
+      "step": 1200,
+      "lr": 0.0024677418762640707,
+      "qat": true,
+      "loss": 4.196999206542968,
+      "ce": 2.696934814453125,
+      "kl": 2.9437857055664063,
+      "aux": 0.0
+    },
+    {
+      "step": 1250,
+      "lr": 0.0024426760592958187,
+      "qat": true,
+      "loss": 4.136616821289063,
+      "ce": 2.6562020874023435,
+      "kl": 2.8834478759765627,
+      "aux": 0.0
+    },
+    {
+      "step": 1300,
+      "lr": 0.002410685953382013,
+      "qat": true,
+      "loss": 4.098638305664062,
+      "ce": 2.634764404296875,
+      "kl": 2.8300311279296877,
+      "aux": 0.0
+    },
+    {
+      "step": 1350,
+      "lr": 0.0023719790266351166,
+      "qat": true,
+      "loss": 4.070853271484375,
+      "ce": 2.617283935546875,
+      "kl": 2.7893768310546876,
+      "aux": 0.0
+    },
+    {
+      "step": 1400,
+      "lr": 0.0023268063083281554,
+      "qat": true,
+      "loss": 4.050097045898437,
+      "ce": 2.603446044921875,
+      "kl": 2.7557574462890626,
+      "aux": 0.0
+    },
+    {
+      "step": 1450,
+      "lr": 0.0022754607608735464,
+      "qat": true,
+      "loss": 4.020395812988281,
+      "ce": 2.5859197998046874,
+      "kl": 2.7126788330078124,
+      "aux": 0.0
+    },
+    {
+      "step": 1500,
+      "lr": 0.0022182753798494423,
+      "qat": true,
+      "loss": 4.003204956054687,
+      "ce": 2.5735821533203125,
+      "kl": 2.6839691162109376,
+      "aux": 0.0
+    },
+    {
+      "step": 1550,
+      "lr": 0.002155621034395621,
+      "qat": true,
+      "loss": 3.9879769897460937,
+      "ce": 2.5580625915527344,
+      "kl": 2.665294494628906,
+      "aux": 0.0
+    },
+    {
+      "step": 1600,
+      "lr": 0.0020879040619848008,
+      "qat": true,
+      "loss": 3.9657577514648437,
+      "ce": 2.542928924560547,
+      "kl": 2.6332061767578123,
+      "aux": 0.0
+    },
+    {
+      "step": 1650,
+      "lr": 0.0020155636331682077,
+      "qat": true,
+      "loss": 3.9485430908203125,
+      "ce": 2.5326025390625,
+      "kl": 2.601936950683594,
+      "aux": 0.0
+    },
+    {
+      "step": 1700,
+      "lr": 0.0019390689033860228,
+      "qat": true,
+      "loss": 3.9185333251953125,
+      "ce": 2.5071116638183595,
+      "kl": 2.575406799316406,
+      "aux": 0.0
+    },
+    {
+      "step": 1750,
+      "lr": 0.0018589159703143285,
+      "qat": true,
+      "loss": 3.9316448974609375,
+      "ce": 2.516978302001953,
+      "kl": 2.563363037109375,
+      "aux": 0.0
+    },
+    {
+      "step": 1800,
+      "lr": 0.001775624656481306,
+      "qat": true,
+      "loss": 3.90127685546875,
+      "ce": 2.498354644775391,
+      "kl": 2.52446533203125,
+      "aux": 0.0
+    },
+    {
+      "step": 1850,
+      "lr": 0.0016897351380186696,
+      "qat": true,
+      "loss": 3.900074157714844,
+      "ce": 2.493258361816406,
+      "kl": 2.5140687561035158,
+      "aux": 0.0
+    },
+    {
+      "step": 1900,
+      "lr": 0.0016018044414121706,
+      "qat": true,
+      "loss": 3.8863711547851563,
+      "ce": 2.4821902465820314,
+      "kl": 2.4922499084472656,
+      "aux": 0.0
+    },
+    {
+      "step": 1950,
+      "lr": 0.0015124028309710866,
+      "qat": true,
+      "loss": 3.8697119140625,
+      "ce": 2.467390899658203,
+      "kl": 2.4720762634277342,
+      "aux": 0.0
+    },
+    {
+      "step": 2000,
+      "lr": 0.0014221101104453496,
+      "qat": true,
+      "loss": 3.8703985595703125,
+      "ce": 2.46830078125,
+      "kl": 2.455006561279297,
+      "aux": 0.0
+    },
+    {
+      "step": 2050,
+      "lr": 0.0013315118627757374,
+      "qat": true,
+      "loss": 3.8647421264648436,
+      "ce": 2.4609718322753906,
+      "kl": 2.441499786376953,
+      "aux": 0.0
+    },
+    {
+      "step": 2100,
+      "lr": 0.001241195652363797,
+      "qat": true,
+      "loss": 3.8490255737304686,
+      "ce": 2.450830383300781,
+      "kl": 2.4156414794921877,
+      "aux": 0.0
+    },
+    {
+      "step": 2150,
+      "lr": 0.0011517472144912304,
+      "qat": true,
+      "loss": 3.83875244140625,
+      "ce": 2.43945068359375,
+      "kl": 2.4015989685058594,
+      "aux": 0.0
+    },
+    {
+      "step": 2200,
+      "lr": 0.0010637466566018323,
+      "qat": true,
+      "loss": 3.8285589599609375,
+      "ce": 2.42945556640625,
+      "kl": 2.385514678955078,
+      "aux": 0.0
+    },
+    {
+      "step": 2250,
+      "lr": 0.0009777646960821085,
+      "qat": true,
+      "loss": 3.8437271118164062,
+      "ce": 2.436300506591797,
+      "kl": 2.3840647888183595,
+      "aux": 0.0
+    },
+    {
+      "step": 2300,
+      "lr": 0.0008943589589400235,
+      "qat": true,
+      "loss": 3.824693603515625,
+      "ce": 2.422205352783203,
+      "kl": 2.3603395080566405,
+      "aux": 0.0
+    },
+    {
+      "step": 2350,
+      "lr": 0.0008140703633863581,
+      "qat": true,
+      "loss": 3.836106262207031,
+      "ce": 2.4224754333496095,
+      "kl": 2.3637983703613283,
+      "aux": 0.0
+    },
+    {
+      "step": 2400,
+      "lr": 0.0007374196117725484,
+      "qat": true,
+      "loss": 3.8048910522460937,
+      "ce": 2.3990824890136717,
+      "kl": 2.3356832885742187,
+      "aux": 0.0
+    },
+    {
+      "step": 2450,
+      "lr": 0.0006649038136361231,
+      "qat": true,
+      "loss": 3.8095553588867186,
+      "ce": 2.402699737548828,
+      "kl": 2.3225701904296874,
+      "aux": 0.0
+    },
+    {
+      "step": 2500,
+      "lr": 0.0005969932617545991,
+      "qat": true,
+      "loss": 3.8111398315429685,
+      "ce": 2.3980873107910154,
+      "kl": 2.3180963134765626,
+      "aux": 0.0
+    },
+    {
+      "step": 2550,
+      "lr": 0.0005341283821163515,
+      "qat": true,
+      "loss": 3.802837219238281,
+      "ce": 2.392084045410156,
+      "kl": 2.299816436767578,
+      "aux": 0.0
+    },
+    {
+      "step": 2600,
+      "lr": 0.00047671687758907397,
+      "qat": true,
+      "loss": 3.8182754516601562,
+      "ce": 2.3996453857421876,
+      "kl": 2.2982325744628906,
+      "aux": 0.0
+    },
+    {
+      "step": 2650,
+      "lr": 0.0004251310838102333,
+      "qat": true,
+      "loss": 3.7962167358398435,
+      "ce": 2.381226348876953,
+      "kl": 2.2781427001953123,
+      "aux": 0.0
+    },
+    {
+      "step": 2700,
+      "lr": 0.00037970555444758315,
+      "qat": true,
+      "loss": 3.8075048828125,
+      "ce": 2.3854888916015624,
+      "kl": 2.2753733825683593,
+      "aux": 0.0
+    },
+    {
+      "step": 2750,
+      "lr": 0.00034073489149025047,
+      "qat": true,
+      "loss": 3.8058712768554686,
+      "ce": 2.3776004028320314,
+      "kl": 2.2714102172851565,
+      "aux": 0.0
+    },
+    {
+      "step": 2800,
+      "lr": 0.00030847183464178786,
+      "qat": true,
+      "loss": 3.795,
+      "ce": 2.367565002441406,
+      "kl": 2.2562648010253907,
+      "aux": 0.0
+    },
+    {
+      "step": 2850,
+      "lr": 0.00028312562220621137,
+      "qat": true,
+      "loss": 3.8001919555664063,
+      "ce": 2.370544128417969,
+      "kl": 2.2461114501953126,
+      "aux": 0.0
+    },
+    {
+      "step": 2900,
+      "lr": 0.0002648606340973077,
+      "qat": true,
+      "loss": 3.8171047973632812,
+      "ce": 2.373338623046875,
+      "kl": 2.2546771240234373,
+      "aux": 0.0
+    },
+    {
+      "step": 2950,
+      "lr": 0.000253795325771816,
+      "qat": true,
+      "loss": 3.810887451171875,
+      "ce": 2.3645063781738282,
+      "kl": 2.2452711486816406,
+      "aux": 0.0
+    },
+    {
+      "step": 3000,
+      "lr": 0.00025000146000033526,
+      "qat": true,
+      "loss": 3.821155700683594,
+      "ce": 2.365781097412109,
+      "kl": 2.245818634033203,
+      "aux": 0.0
+    }
+  ],
+  "val_curve": [
+    {
+      "step": 500,
+      "val_ce": 2.5119064331054686,
+      "bpb": 1.1730628179148221,
+      "qat": false
+    },
+    {
+      "step": 1000,
+      "val_ce": 2.3070444583892824,
+      "bpb": 1.0773920707178168,
+      "qat": false
+    },
+    {
+      "step": 1500,
+      "val_ce": 2.574103665351868,
+      "bpb": 1.2021089876144084,
+      "qat": true
+    },
+    {
+      "step": 2000,
+      "val_ce": 2.4778448820114134,
+      "bpb": 1.1571560394686424,
+      "qat": true
+    },
+    {
+      "step": 2500,
+      "val_ce": 2.421798515319824,
+      "bpb": 1.1309823301382989,
+      "qat": true
+    }
+  ],
+  "final_qat": true,
+  "eval_seconds": 5.946563243865967,
+  "final": {
+    "seq_len": 256,
+    "lanes": 64,
+    "max_batches": 40,
+    "val_ce": 2.38394632935524,
+    "bpb": 1.1156180135783387,
+    "val_tokens": 655360,
+    "fresh_ce": 2.4261468828073705,
+    "fresh_bpb": 1.1353666478895568,
+    "pos_ce": {
+      "0_31": 2.6733755949884657,
+      "32_63": 2.435623174812645,
+      "64_127": 2.388240928715095,
+      "128_255": 2.3809236088069157
+    },
+    "recall_ce_16_63": 3.9192605987017277,
+    "recall_count_16_63": 5569,
+    "recall_ce_64_255": 4.338009209160332,
+    "recall_count_64_255": 5550,
+    "recall_count": 11119,
+    "rare_first_ce": 4.482808304370542,
+    "rare_first_count": 68128,
+    "entity_vocab_size": 247
+  },
+  "generation": {
+    "config": {
+      "top_k": 4,
+      "temperature": 0.6,
+      "seed": "0x5EED+i",
+      "max_new_tokens": 64,
+      "ngram_unit": "lowercase words of continuation"
+    },
+    "distinct_2": 0.6786786786786787,
+    "distinct_3": 0.8246153846153846,
+    "repeat_4gram": 0.09656366970196757,
+    "entity_hits": 0,
+    "entity_total": 7,
+    "entity_prompts_with_hit": 0,
+    "samples": [
+      {
+        "prompt": "Deep in the forest",
+        "text": "Deep in the forest, and the winds were stronger than ever. They laughed, feeling the best adventure of the best adventure and sharing.\n\nWhen he returned home, the wind blew through the trees as the wind blew through the trees, and a wise woman named Kim lived in a",
+        "distinct_2": 0.8409090909090909,
+        "distinct_3": 0.8837209302325582,
+        "repeat_4gram": 0.0714285714285714
+      },
+      {
+        "prompt": "The ancient dragon",
+        "text": "The ancient dragons. The dragon smiled, and they all agreed to help others.\n\nWith a smile, they returned to the dragon and began to share their story. They began to share their story, their dreams. They shared their dreams and dreams. They learned that even the greatest adventures are not just about",
+        "distinct_2": 0.8571428571428571,
+        "distinct_3": 0.9375,
+        "repeat_4gram": 0.04255319148936165
+      },
+      {
+        "prompt": "The wizard cast",
+        "text": "The wizard castle and castle. The wizard castle stood tall, and the wizard castle and sounding. The wizard castle was a ghost. He felt a rush of excitement. \"I am here to be the wizard",
+        "distinct_2": 0.84375,
+        "distinct_3": 0.9354838709677419,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The robot opened",
+        "text": "The robot opened a door to be a place where they had found. Their laughter and laughter, and their laughter filled the air. Their laughter echoed, and their laughter echoed in the air. They knew they had to be stronger together. They shared their stories, and their laughter",
+        "distinct_2": 0.75,
+        "distinct_3": 0.9302325581395349,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "A spaceship landed",
+        "text": "A spaceship landed in the night sky. The trees whispered secrets of the night, and the trees whispered secrets of the night. The trees whispered secrets of the night, and the trees whispered secrets. The trees whispered secrets of the night. The trees whispered secrets, and the trees whispered secrets of the night",
+        "distinct_2": 0.2857142857142857,
+        "distinct_3": 0.375,
+        "repeat_4gram": 0.5531914893617021
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "text": "Captain Zara boarded the silver starship Nova. She wanted to find the silver stars, but the silver stars, and she was ready to find the silver stars.\n\nAs she walked through the silver stars, she saw a group of kids. She felt a mix of fear and excitement. She decided",
+        "distinct_2": 0.8048780487804879,
+        "distinct_3": 0.875,
+        "repeat_4gram": 0.05128205128205132,
+        "entities": [
+          "Zara",
+          "Nova"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "text": "Dr. Kai found a glowing blue crystal on Mars. When he opened it, he saw a small box. It was a tiny fairy, and it was a tiny fairy. \"I am here to be brave!\" he said. The fairy nodded, its eyes shining with hope. \"I want to be the",
+        "distinct_2": 0.8717948717948718,
+        "distinct_3": 0.9210526315789473,
+        "repeat_4gram": 0.05405405405405406,
+        "entities": [
+          "Kai",
+          "crystal",
+          "Mars"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "text": "The android unit Seven warned Commander Rex aboutcess. I had fought for the festival, but it was not just for the festival.\n\nAs the festival, he felt the weight of the festival, and I felt a bond that was a place of joy.\n\n",
+        "distinct_2": 0.8857142857142857,
+        "distinct_3": 0.9705882352941176,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Seven",
+          "Rex"
+        ],
+        "entity_hits": []
+      }
+    ]
+  },
+  "wall_seconds": 1520.2266917228699
+}

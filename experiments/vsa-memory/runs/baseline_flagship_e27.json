@@ -1,0 +1,139 @@
+{
+  "name": "baseline_flagship_e27",
+  "cfg_meta": {
+    "kind": "GBModel hardened export",
+    "path": "/home/bkase/gbllm-spark/training/artifacts/student_scifi_moe_d192x27",
+    "config": {
+      "d_model": 192,
+      "d_ff": 384,
+      "n_blocks": 6,
+      "state_slots": 192,
+      "n_experts": 27,
+      "vocab": 1024,
+      "router_rank": null,
+      "router_type": "ternary_norm",
+      "router_temperature": 1.0,
+      "router_st_gate": false,
+      "qat_weights": false,
+      "qat_acts": true,
+      "lambda_zrouter": 0.001,
+      "lambda_balance": 0.01
+    }
+  },
+  "status": "ok",
+  "param_count": 24283008,
+  "final": {
+    "seq_len": 256,
+    "lanes": 64,
+    "max_batches": 40,
+    "val_ce": 1.9110094845294952,
+    "bpb": 0.8942972326213267,
+    "val_tokens": 655360,
+    "fresh_ce": 1.9807405604224186,
+    "fresh_bpb": 0.9269293652808333,
+    "pos_ce": {
+      "0_31": 2.4809236540924755,
+      "32_63": 1.9254789131693544,
+      "64_127": 1.9036706501618028,
+      "128_255": 1.9080451539484784
+    },
+    "recall_ce_16_63": 4.164471514457474,
+    "recall_count_16_63": 5569,
+    "recall_ce_64_255": 4.04246202623522,
+    "recall_count_64_255": 5550,
+    "recall_count": 11119,
+    "rare_first_ce": 3.6750169631291465,
+    "rare_first_count": 68128,
+    "entity_vocab_size": 247
+  },
+  "generation": {
+    "config": {
+      "top_k": 4,
+      "temperature": 0.6,
+      "seed": "0x5EED+i",
+      "max_new_tokens": 64,
+      "ngram_unit": "lowercase words of continuation"
+    },
+    "distinct_2": 0.880466472303207,
+    "distinct_3": 0.9731343283582089,
+    "repeat_4gram": 0.0,
+    "entity_hits": 0,
+    "entity_total": 7,
+    "entity_prompts_with_hit": 0,
+    "samples": [
+      {
+        "prompt": "Deep in the forest",
+        "text": "Deep in the forest,\" the owl said. \"You have the power to change the world.\" The girl felt a spark of hope. She wanted to find it, but how? She decided to take the pearl and seek the treasure.\n\nAs she walked, she met a boy who seemed to",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The ancient dragon",
+        "text": "The ancient dragon. The dragon looked sad and lost. \"I am a wise old man who helped a lost star,\" he said. \"You can take your treasure.\"\n\nThe girl thought about this. \"I want to be a hero,\" he said, \"but I will find my way.\" The dragon",
+        "distinct_2": 0.9545454545454546,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The wizard cast",
+        "text": "The wizard castle! The king smiled and said, \"You are a true friend!\"\n\nThey played together. The king looked around, and the king felt proud. He knew that even in the rabbit was not just about being alone; it was about sharing moments.\n\n",
+        "distinct_2": 0.95,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The robot opened",
+        "text": "The robot opened a door to new worlds. They had a new home. It was a special place, but it was filled with laughter and joy.\n\nAs the sun began to set, they knew it was time to go home. \"Thank you for the adventure!\" it said. The girl waved",
+        "distinct_2": 0.9565217391304348,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "A spaceship landed",
+        "text": "A spaceship landed on the shore. It had a big red X on it. He felt a spark of excitement and decided to follow it.\n\nAs he walked, he met a girl named Kim. She looked sad and lonely. \"What's wrong?\" he asked gently.",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "text": "Captain Zara boarded the silver starship Nova. She loved to explore the stars, but she felt a warmth in her heart. She wanted to see the world beyond her small, and she could see herself. With a deep breath, she closed her eyes.\n\nAs she walked, the world around her shimmered. There were glow",
+        "distinct_2": 0.9777777777777777,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Zara",
+          "Nova"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "text": "Dr. Kai found a glowing blue crystal on Mars. When he touched it, he felt a rush of excitement. The door opened, and a small alien with big eyes.\n\nThe alien looked at the map and said, \"I am a magical place. I can take you to a world of dreams!\" The girl's eyes wid",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Kai",
+          "crystal",
+          "Mars"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "text": "The android unit Seven warned Commander Rex about the stars. It was hidden in a cave far away, but it was also a place of joy and friendship.\n\nAnne sat on a hill, staring at the stars. They twinkled like diamonds, dreaming of the stars. \"What if I could",
+        "distinct_2": 0.925,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Seven",
+          "Rex"
+        ],
+        "entity_hits": []
+      }
+    ]
+  },
+  "eval_seconds": 6.5642478466033936
+}

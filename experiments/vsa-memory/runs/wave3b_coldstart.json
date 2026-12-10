@@ -1,0 +1,183 @@
+{
+  "flagship_e27": {
+    "excerpt_tokens": 476,
+    "fresh": {
+      "mean": 1.9807405604224186,
+      "0_3": 4.945387722551823,
+      "4_7": 2.7877204284071926,
+      "8_15": 2.137135097011924,
+      "16_31": 1.960002721939236,
+      "32_63": 1.9254789131693544,
+      "64_127": 1.9036706501618028,
+      "128_255": 1.9080451539484784
+    },
+    "warm_h": {
+      "mean": 1.9749548028106805,
+      "0_3": 4.332683746516705,
+      "4_7": 2.693987704068422,
+      "8_15": 2.2149666592478754,
+      "16_31": 1.9996626766398549,
+      "32_63": 1.928256584983319,
+      "64_127": 1.9036398394033314,
+      "128_255": 1.9080488060601057
+    },
+    "warm_h_generations": [
+      {
+        "prompt": "Deep in the forest",
+        "continuation": ", a girl named Alice wandered into a field of flowers. She loved to play games. One day, she found a shiny object in the grass. When she touched it, she became invisible! She laughed as she twirled"
+      },
+      {
+        "prompt": "The ancient dragon",
+        "continuation": " smiled and said, \"If you wish to be brave and kind. He learned that true power comes from love and kindness.\n\nWith a flick of her wand, the girl found a small box. It was dusty but beautiful. She opened it and saw a map inside!"
+      },
+      {
+        "prompt": "The wizard cast",
+        "continuation": "le welcomed her. \"You have the power to change your fate,\" the dragon said, smiling brightly. The girl felt a warmth in her heart.\n\nAs the sun began to set, the girl knew it was time to go home. She waved goodby"
+      },
+      {
+        "prompt": "The robot opened",
+        "continuation": " its mouth wide and flew into the sky. It had bright eyes and a smile that made her smile. \"I can be brave,\" she said, her voice like a breeze. The girl felt a warmth spread through her.\n\nAs they talked, the"
+      },
+      {
+        "prompt": "A spaceship landed",
+        "continuation": " nearby. \"I am a magic stone,\" it said. \"You have found the heart of a great adventure.\" The boy's eyes widened with hope. He wanted to find it and share his dreams.\n\nThe next morning, he woke up to find a t"
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "continuation": " felt small and unsure. She wanted to be a hero, even though she was a hero in her own way.\n\nOne day, she found an old map in her attic. It had no name, but he felt drawn to it. As she walked, she"
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "continuation": " he touched it, he felt a rush of energy. Suddenly, he was in a bright, glowing creature with bright colors.\n\n\"Hello!\" the creature said, its voice soft like a bell. \"I am a guardian of this cave. "
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "continuation": " the Dreams. They flew together, exploring the world together. The boy learned that even small acts of kindness could create a biger future.\n\nAfter the dance, the children played in the garden of Sunvale. A"
+      },
+      {
+        "prompt": "Captain Zara piloted the starship Nova toward Mars. Suddenly, Captain",
+        "continuation": " Gloomed, she pressed a button, and the ship began to shake. \"I can't let you go!\" she shouted. The ship shot into the sky, and the ship roared to life.\n\nThe girl felt the thrill of the chas"
+      },
+      {
+        "prompt": "Dr. Kai hid the blue crystal inside the vault. Later, Dr.",
+        "continuation": " He was a mix of fear and excitement, but he knew he had to find it. He had to be brave.\n\nWith a flick of his fingers, he stepped through the woods, the air thick and heavy with silence. He remembered a ta"
+      },
+      {
+        "prompt": "Commander Rex ordered unit Seven to open the airlock. Unit",
+        "continuation": "tering Village, a girl named Lily found a shiny key. The stone was said to be haunted by a wise old man. The fox was wise and had a kind face and a kind heart.\n\nMia felt a warmth in her heart. She"
+      }
+    ]
+  },
+  "champion_e27": {
+    "excerpt_tokens": 476,
+    "fresh": {
+      "mean": 2.1001365097006786,
+      "0_3": 5.252612973749638,
+      "4_7": 4.564289683103562,
+      "8_15": 3.9071759581565857,
+      "16_31": 2.972297948598862,
+      "32_63": 2.152221754379571,
+      "64_127": 1.8601706777699292,
+      "128_255": 1.8096182929351925
+    },
+    "warm_h": {
+      "mean": 1.8970824132265989,
+      "0_3": 4.161648723483086,
+      "4_7": 2.6227052547037606,
+      "8_15": 2.213308564573526,
+      "16_31": 2.008213782683015,
+      "32_63": 1.9049578217789531,
+      "64_127": 1.8215852964203805,
+      "128_255": 1.8057631528587081
+    },
+    "warm_full": {
+      "mean": 1.9286291735770646,
+      "0_3": 4.587585651874543,
+      "4_7": 2.8215682953596115,
+      "8_15": 2.3578250475227835,
+      "16_31": 2.1082681747153402,
+      "32_63": 1.9644835337996485,
+      "64_127": 1.8358818544074893,
+      "128_255": 1.8057628883398138
+    },
+    "warm_h_generations": [
+      {
+        "prompt": "Deep in the forest",
+        "continuation": ", a gentle fairy named Rita Maria, a wise owl. The owl told her stories of a wise old owl who once lived there. Maria loved to play and play. One day, she decided to find it.\n\nMia went to the"
+      },
+      {
+        "prompt": "The ancient dragon",
+        "continuation": " lived in a cave filled with golden coins. The dragon was not just any treasure; it was a piece of gold.\n\nThe dragon was not scary, but it had a big heart. The dragon had a big heart. It wanted to help the dragon. It wanted to be"
+      },
+      {
+        "prompt": "The wizard cast",
+        "continuation": " a spell that changed shapes. The wizard's eyes lit up with joy.\n\nWith a swift move, the wizard said, \"To be fast and free, you must face your fears.\" The wizard smiled and said,"
+      },
+      {
+        "prompt": "The robot opened",
+        "continuation": " its mouthroom. \"I am the keeper of the world. If you wish to know your heart, you must share your heart.\"\n\nWith a wave of its hand, the robot turned into a small, glowing orb. It pulsed with light, and the"
+      },
+      {
+        "prompt": "A spaceship landed",
+        "continuation": " softly in the cosmos. The ship's lights flashed, and a bright light flickered. \"I am a spaceship!\" the alien shouted.\n\nThe aliens gasped. \"Who are you?\" they asked. They looked around but saw no"
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "continuation": " was not just any ship; she was a pirate.\n\nThe ship was not afraid of the ship. It was a mission. It was a mission: to find the treasure and find the treasure. She felt a mix of fear and excitement."
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "continuation": " she opened them again, she was in a bright, colorful world filled with flowers that sang.\n\nIn this new world, Lily met a wise owl. \"Welcome to Dreamland,\" the owl said. \"But you must find the truth"
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "continuation": "ned this Dreams.\n\n\"Listening to Dreams,\" the owl said, \"but I cannot find it.\" The owl smiled and said, \"Sometimes, it is not just about finding things. You must believe"
+      },
+      {
+        "prompt": "Captain Zara piloted the starship Nova toward Mars. Suddenly, Captain",
+        "continuation": " Girl, and Girly zoomed into the night.\n\nIn the dream, the ship shook, and the ship shook. A big ship landed softly on the ground. The crew was awe, but they were too scared. The crew"
+      },
+      {
+        "prompt": "Dr. Kai hid the blue crystal inside the vault. Later, Dr.",
+        "continuation": " She felt scared but remembered her friend. She decided to help. \"I can help!\" she said.\n\nThey searched the cave for a crystal. The crystal glowed bright. There, shining brightly. \"You did it!\" it said. \"Th"
+      },
+      {
+        "prompt": "Commander Rex ordered unit Seven to open the airlock. Unit",
+        "continuation": "ioned and touched the glass. It took her to a world where she could be brave and happy.\n\nIn this new world, the world was bright. They danced in the air, and the air felt fresh. Suddenly, the lights flickered, and the world chang"
+      }
+    ]
+  },
+  "hybrid_b5_split128_s0_3000": {
+    "excerpt_tokens": 476,
+    "fresh": {
+      "mean": 2.153515495872125,
+      "0_3": 3.869265571236611,
+      "4_7": 2.797221785783768,
+      "8_15": 2.5032594304531814,
+      "16_31": 2.289623512327671,
+      "32_63": 2.169455743394792,
+      "64_127": 2.0852572265546767,
+      "128_255": 2.071054059267044
+    },
+    "warm_h": {
+      "mean": 2.157367189892102,
+      "0_3": 4.384963271021843,
+      "4_7": 2.8629823297262194,
+      "8_15": 2.451832198351622,
+      "16_31": 2.251876299083233,
+      "32_63": 2.15838779816404,
+      "64_127": 2.084770478494465,
+      "128_255": 2.071529841190204
+    },
+    "warm_full": {
+      "mean": 2.181269527412951,
+      "0_3": 4.699415871500969,
+      "4_7": 3.0601575136184693,
+      "8_15": 2.5754201613366607,
+      "16_31": 2.3254864955320955,
+      "32_63": 2.1975731147453192,
+      "64_127": 2.0949593900237238,
+      "128_255": 2.071529840817675
+    }
+  }
+}

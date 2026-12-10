@@ -1,0 +1,124 @@
+{
+  "name": "baseline_teacher_tx640",
+  "cfg_meta": {
+    "kind": "TransformerTeacher",
+    "path": "/home/bkase/gbllm-spark/training/artifacts/teacher_scifi_tx640",
+    "note": "windowed eval: TeacherAdapter context_tokens=0 (no carried context), BF16 autocast; generation uses full causal context up to 511 tokens"
+  },
+  "status": "ok",
+  "param_count": 51459200,
+  "final": {
+    "seq_len": 256,
+    "lanes": 64,
+    "max_batches": 40,
+    "val_ce": 1.3797347128391266,
+    "bpb": 0.6456759871850689,
+    "val_tokens": 655360,
+    "fresh_ce": 1.379734702478163,
+    "fresh_bpb": 0.6456759871850689,
+    "pos_ce": {
+      "0_31": 1.750892672035843,
+      "32_63": 1.4167202619370074,
+      "64_127": 1.3336922476999462,
+      "128_255": 1.3007200476131402
+    },
+    "recall_ce_16_63": 1.7354623003737206,
+    "recall_count_16_63": 5569,
+    "recall_ce_64_255": 2.1241745132583754,
+    "recall_count_64_255": 5550,
+    "recall_count": 11119,
+    "rare_first_ce": 2.736889510828881,
+    "rare_first_count": 68128,
+    "entity_vocab_size": 247
+  },
+  "generation": {
+    "config": {
+      "top_k": 4,
+      "temperature": 0.6,
+      "seed": "0x5EED+i",
+      "max_new_tokens": 64,
+      "ngram_unit": "lowercase words of continuation"
+    },
+    "distinct_2": 0.9028213166144201,
+    "distinct_3": 0.9742765273311897,
+    "repeat_4gram": 0.0062500000000000056,
+    "entity_hits": 0,
+    "entity_total": 7,
+    "entity_prompts_with_hit": 0,
+    "samples": [
+      {
+        "prompt": "Deep in the forest",
+        "text": "Deep in the forest, a girl named Mia found a small door in a tree. She was curious and opened it. Inside, a magical world was full of colors and sounds. Mia stepped through and felt the soft grass under her feet. There were flowers that danced and birds that sang sw",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The ancient dragon",
+        "text": "The ancient dragon appeared, its scales shining like jewels. \"You have come to save my land,\" it said in a deep voice. \"Only those with pure hearts may enter.\" The boy's heart raced. \"What do you want?\"",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The wizard cast",
+        "text": "The wizard cast a spell, and the wizard was thrown back into the pond. The girl felt a rush of fear and regret. She had failed to help, and now it was too late. The wizard was left alone, his power now a shadow",
+        "distinct_2": 0.95,
+        "distinct_3": 0.9743589743589743,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The robot opened",
+        "text": "The robot opened its eyes and smiled. \"Hello! I am here to help.\"\n\nThey began to talk about the stars and the universe. Kim learned about the stars and the moon. She learned about the universe and shared her dreams. Kim wanted to be a writ",
+        "distinct_2": 0.8333333333333334,
+        "distinct_3": 0.9024390243902439,
+        "repeat_4gram": 0.050000000000000044
+      },
+      {
+        "prompt": "A spaceship landed",
+        "text": "A spaceship landed softly on the grass. A girl named Lily stepped out, her heart beating fast. She looked around and saw a small, round ship. It had bright colors and a shiny smile. She felt a pull towards it. As she approached, a door opened,",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "text": "Captain Zara boarded the silver starship Nova. She had traveled far to find new worlds. As she flew, a strange sound echoed. It was a low growl that made her heart race. \"What could it be?\" she wondered. She turned to see a small, furry creature.",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Zara",
+          "Nova"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "text": "Dr. Kai found a glowing blue crystal on Mars. When she touched it, she was whisked away to a land of candy. She met a talking candy man who told her that this candy was made of sweets. He said, \"This is the sweetest place in the universe",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Kai",
+          "crystal",
+          "Mars"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "text": "The android unit Seven warned Commander Rex about the treasure. \"It is hidden in a dark cave,\" he said. \"But beware, for it is guarded by shadows.\" The girl felt a chill but knew she had to go. She took a deep breath and entered the cave with courage.\n\nInside",
+        "distinct_2": 0.975609756097561,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Seven",
+          "Rex"
+        ],
+        "entity_hits": []
+      }
+    ]
+  },
+  "eval_seconds": 14.97207260131836
+}
