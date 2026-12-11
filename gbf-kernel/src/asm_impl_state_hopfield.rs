@@ -1319,6 +1319,7 @@ fn hop_of(plan: &StateRomPlan) -> &HopfieldRomPlan {
 fn call_hop(asm: &mut ModelAsm, plan: &StateRomPlan, entry: u16) {
     set_bank(asm, hop_of(plan).bank as u16);
     call_abs(asm, entry);
+    super::emit_ui_poll(asm, true);
 }
 
 fn lut_bank(plan: &StateRomPlan) -> usize {
@@ -1342,7 +1343,9 @@ fn emit_mv_d(asm: &mut ModelAsm, plan: &StateRomPlan, rows: usize, p: V2MatvecPl
 /// Shared norm + 48-group LUT of the post-block residual.
 fn emit_slot_norm(asm: &mut ModelAsm, plan: &StateRomPlan) {
     asm.call("norm24");
+    super::emit_ui_poll(asm, true);
     emit_tmac_call_build_up48(asm, lut_bank(plan));
+    super::emit_ui_poll(asm, true);
 }
 
 /// Writer prefix: K (packed bits) and V (Int8 codes) on the live LUT.

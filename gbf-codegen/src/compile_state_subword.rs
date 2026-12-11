@@ -565,7 +565,16 @@ pub fn interactive_subword_symbols(rom: &SubwordShellRom) -> String {
          00:{:04x} subword_prompt_token_len\n\
          00:{S_RNG_ADDR:04x} subword_rng\n\
          00:{S_SAMPLED_ADDR:04x} subword_sampled_lo\n\
-         00:{S_SAMPLED_HI_ADDR:04x} subword_sampled_hi\n",
+         00:{S_SAMPLED_HI_ADDR:04x} subword_sampled_hi\n\
+         00:{:04x} subword_ui_tick\n\
+         00:{:04x} subword_ui_state\n\
+         00:{:04x} subword_ui_phase\n\
+         00:{:04x} subword_story_line\n\
+         00:{:04x} subword_story_col\n\
+         00:{:04x} subword_ui_tel_routed\n\
+         00:{:04x} subword_ui_tel_experts\n\
+         00:{:04x} subword_ui_beats\n\
+         00:{:04x} subword_ui_meter_px\n",
         rom.idle_pc,
         rom.tokenize_done_pc,
         rom.warm_boundary_pc,
@@ -576,6 +585,15 @@ pub fn interactive_subword_symbols(rom: &SubwordShellRom) -> String {
         rom.prompt_byte_len_addr,
         rom.prompt_ids_addr,
         rom.prompt_token_len_addr,
+        rom.driver_labels.get("ui_tick").copied().unwrap_or(0),
+        rom.oracle_wram.state,
+        rom.oracle_wram.phase,
+        rom.oracle_wram.line,
+        rom.oracle_wram.col,
+        rom.oracle_wram.tel_routed,
+        rom.oracle_wram.tel_exp,
+        rom.oracle_wram.beats,
+        rom.oracle_wram.px,
     )
 }
 

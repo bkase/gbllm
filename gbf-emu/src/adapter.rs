@@ -432,6 +432,13 @@ impl Emulator {
         Framebuffer::from_pixels(self.inner.ppu.borrow().screen.packed())
     }
 
+    /// Current PPU scanline (`LY`), caught up to the CPU clock. Read-only:
+    /// lets frame recorders sample completed frames at the VBlank edge.
+    pub fn ppu_ly(&mut self) -> u8 {
+        self.inner.update_all();
+        self.inner.ppu.borrow().ly
+    }
+
     pub fn set_joypad(&mut self, frame: JoypadFrame) {
         self.inner.joypad = joypad_to_gameroy(frame);
     }

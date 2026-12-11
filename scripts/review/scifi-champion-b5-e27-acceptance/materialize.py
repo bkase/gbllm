@@ -59,7 +59,7 @@ def main() -> int:
         raise SystemExit(f"not a successful exec envelope: {envelope.get('command')!r}")
 
     result = envelope.get("result", {})
-    if result.get("schema") != "scifi_champion_b5_e27_interactive_acceptance.v1":
+    if result.get("schema") != "scifi_champion_b5_e27_interactive_acceptance.v2":
         raise SystemExit(f"unexpected acceptance schema: {result.get('schema')!r}")
     if result.get("passed") is not True:
         raise SystemExit("acceptance result did not pass")
@@ -102,6 +102,15 @@ def main() -> int:
         f"steady generated: min={min(steady) / m_hz:.3f}s "
         f"mean={sum(steady) / len(steady) / m_hz:.3f}s "
         f"max={max(steady) / m_hz:.3f}s"
+    )
+    print(f"THE END tab: {result['theEndTab']!r}")
+    print("story page (prompt + continuation, VRAM BG rows 1..):")
+    for row in result["transcriptRows"]:
+        if row.strip():
+            print(f"  |{row}|")
+    print(
+        "returned to typing after START: "
+        f"{result['returnedToTyping']['frames']} frames"
     )
     return 0
 

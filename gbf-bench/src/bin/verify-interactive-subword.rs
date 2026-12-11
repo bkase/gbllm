@@ -10,7 +10,10 @@ use std::path::PathBuf;
 
 use gbf_bench::one_token::DMG_M_CYCLES_PER_SECOND;
 use gbf_bench::stateful::load_state_checkpoint;
-use gbf_bench::subword_demo::{run_typed_subword_shell_session, subword_font_tiles};
+use gbf_bench::subword_demo::{
+    expected_oracle_story, oracle_story_text, oracle_story_tiles, run_typed_subword_shell_session,
+    subword_font_tiles,
+};
 use gbf_data::bpe::BpeModel;
 use gbf_kernel::asm_impl_shell::build_state_subword_shell_rom;
 use gbf_kernel::decode::SamplerConfig;
@@ -72,6 +75,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rom.weight_lowering,
         rom.paged_head_storage,
     );
+    println!(
+        "  head_tiles={}/{} generated, driver_bytes={} (bank 0 end ${:04X}), ui_bank_bytes={}, tokenizer_bank_bytes={}",
+        rom.generated_head_tiles,
+        rom.head_tiles,
+        rom.driver_bytes,
+        0x0150 + rom.driver_bytes,
+        rom.ui_bank_bytes,
+        rom.tokenizer_bank_bytes,
+    );
 
     let m_per_sec = DMG_M_CYCLES_PER_SECOND as f64;
     for prompt in prompts {
@@ -108,6 +120,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         println!("  device_ids={:?}", res.generation.device_sequence);
         println!("  output={decoded_str:?}");
+        let page = expected_oracle_story(
+            prompt.as_bytes(),
+            &res.generation.device_sequence,
+            &id_bytes,
+        );
+        println!(
+            "  story page (VRAM == host mirror, sha256 {}):",
+            res.generation.transcript_sha256
+        );
+        for line in oracle_story_text(&oracle_story_tiles(&page))
+            .iter()
+            .take(usize::from(page.line))
+        {
+            println!("    |{line:<18}|");
+        }
+        println!(
+            "  the_end_ok={} returned_to_idle={} prompt_reset_ok={} steady_tokens={}",
+            res.the_end_ok,
+            res.returned_to_idle,
+            res.prompt_reset_ok,
+            steady.len()
+        );
     }
     Ok(())
 }

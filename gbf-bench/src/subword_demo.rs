@@ -19,10 +19,15 @@ use gbf_emu::{
 };
 use gbf_foundation::sha256;
 use gbf_hw::joypad::Button;
+use gbf_kernel::asm_impl_shell::oracle::{
+    ORACLE_CARET_OAM, ORACLE_KB_WINDOW_ROW, ORACLE_PHASE_DONE, ORACLE_STATE_DONE,
+    ORACLE_STATE_TYPING, ORACLE_STORY_CHECK_ROWS, ORACLE_STORY_COLS, ORACLE_STORY_FIRST_ROW,
+    ORACLE_WINDOW_MAP, OracleStoryEngine, OracleStoryLayout, oracle_caret_yx, oracle_story_layout,
+};
 use gbf_kernel::asm_impl_shell::{
-    BG_MAP_BASE, BG_MAP_STRIDE, KB_CELLS, KB_COLS, PROMPT_ROW, SHELL_PROMPT_CAP,
-    SUBWORD_CURSOR_TILE, SUBWORD_KEY_BYTES, SUBWORD_NEWLINE_BYTE, SUBWORD_SPACE_BYTE,
-    SubwordDemoRom, SubwordShellRom, TRANSCRIPT_CELLS, TRANSCRIPT_COLS, TRANSCRIPT_ROWS,
+    BG_MAP_BASE, BG_MAP_STRIDE, KB_CELLS, KB_COLS, KB_ROWS, SHELL_PROMPT_CAP, SUBWORD_CURSOR_TILE,
+    SUBWORD_KEY_BYTES, SUBWORD_NEWLINE_BYTE, SUBWORD_SPACE_BYTE, SubwordDemoRom, SubwordShellRom,
+    TRANSCRIPT_CELLS, TRANSCRIPT_COLS, TRANSCRIPT_ROWS,
 };
 use gbf_kernel::asm_impl_state::{S_RNG_ADDR, S_SAMPLED_ADDR, S_SAMPLED_HI_ADDR};
 use gbf_kernel::decode::{SamplerConfig, XorShift16, sample_topk_from_candidates_trace};
@@ -374,12 +379,21 @@ pub struct TypedSubwordSessionResult {
     pub rng_seed_initialized: bool,
     pub device_prompt_bytes: Vec<u8>,
     pub prompt_bytes_match: bool,
+    /// The typed prompt is laid out on the Pocket Oracle story page (BG rows
+    /// `1..=line`, columns `1..=18`) and the caret sprite sits at its tip.
     pub prompt_echo_ok: bool,
+    /// The 4x19 keyboard is resident in the window map while typing.
+    pub keyboard_window_ok: bool,
     pub host_prompt_ids: Vec<u16>,
     pub device_prompt_ids: Vec<u16>,
     pub tokenization_matches: bool,
     pub tokenization_m_cycles: u64,
+    /// The finished story is held on THE END screen (phase tab + state).
+    pub the_end_ok: bool,
+    /// START on THE END returned to the typing state.
     pub returned_to_idle: bool,
+    /// The fresh typing page is clean: no stale prompt bytes, token ids or
+    /// story tiles (only the typing hints).
     pub prompt_reset_ok: bool,
     pub generation: SubwordSessionResult,
 }
@@ -391,9 +405,11 @@ impl TypedSubwordSessionResult {
             && self.rng_seed_initialized
             && self.prompt_bytes_match
             && self.prompt_echo_ok
+            && self.keyboard_window_ok
             && self.tokenization_matches
             && self.generation.sequence_matches
             && self.generation.transcript_bg_ok
+            && self.the_end_ok
             && self.returned_to_idle
             && self.prompt_reset_ok
     }
@@ -423,16 +439,157 @@ fn host_poke_addresses(events: Vec<NormalizedTraceEvent>) -> Vec<u16> {
         .collect()
 }
 
+/// Host mirror of one typed Pocket Oracle run: zero state, one forward pass
+/// per prompt id (no RNG draws), then sample -> lay out on the story page ->
+/// feed the full id back until `n_cap` tokens or the page overflows past
+/// `ORACLE_LINE_MAX` (checked after each whole token, exactly like the ROM's
+/// `tfull` stop). The prompt bytes share the page layout with the
+/// continuation, so the stop rule depends on them.
+#[must_use]
+pub fn oracle_host_generate(
+    lowered: &IntStateLoweredModel,
+    cfg: &SamplerConfig,
+    id_bytes: &[Vec<u8>],
+    prompt: &[u8],
+    prompt_ids: &[u16],
+    rng_seed: u16,
+    n_cap: u8,
+) -> Vec<u16> {
+    assert!(!prompt_ids.is_empty(), "the shell ignores empty prompts");
+    let mut rng = XorShift16::new(rng_seed);
+    let mut state = lowered.zero_state();
+    let mut ring = lowered.new_hopfield_state();
+    let mut trace = None;
+    for &id in prompt_ids {
+        trace = Some(lowered.step(usize::from(id), &mut state, ring.as_mut()));
+    }
+    let mut trace = trace.expect("prompt is nonempty");
+    let mut page = OracleStoryEngine::new();
+    for &b in prompt {
+        page.put(b);
+    }
+    let mut sequence = Vec::new();
+    loop {
+        let cands: Vec<(i32, usize)> = trace
+            .topk_heap
+            .iter()
+            .take(usize::from(cfg.k()))
+            .map(|e| (e.logit, e.id))
+            .collect();
+        let pick = sample_topk_from_candidates_trace(&cands, cfg.scale_q16(), &mut rng).picked;
+        sequence.push(pick as u16);
+        for &b in id_bytes.get(pick).map(Vec::as_slice).unwrap_or(&[]) {
+            page.put(b);
+        }
+        if sequence.len() >= usize::from(n_cap) || page.layout.tfull {
+            break;
+        }
+        trace = lowered.step(pick, &mut state, ring.as_mut());
+    }
+    sequence
+}
+
+/// Expected Pocket Oracle story page (BG rows `1..=ORACLE_STORY_CHECK_ROWS`,
+/// columns `1..=18`, row-major) after the prompt and `sequence`.
+#[must_use]
+pub fn expected_oracle_story(
+    prompt: &[u8],
+    sequence: &[u16],
+    id_bytes: &[Vec<u8>],
+) -> OracleStoryLayout {
+    let spans = std::iter::once(prompt).chain(
+        sequence
+            .iter()
+            .map(|&id| id_bytes.get(usize::from(id)).map_or(&[][..], Vec::as_slice)),
+    );
+    oracle_story_layout(spans)
+}
+
+/// Flatten a story layout into the row-major tile vector the ROM paints.
+#[must_use]
+pub fn oracle_story_tiles(layout: &OracleStoryLayout) -> Vec<u8> {
+    layout.rows.iter().flat_map(|r| r.iter().copied()).collect()
+}
+
+/// Read the device story page (same shape as [`oracle_story_tiles`]).
+pub fn read_oracle_story(emu: &Emulator) -> Result<Vec<u8>, OneTokenError> {
+    let mut out = Vec::with_capacity(usize::from(ORACLE_STORY_CHECK_ROWS) * ORACLE_STORY_COLS);
+    for row in ORACLE_STORY_FIRST_ROW..ORACLE_STORY_FIRST_ROW + ORACLE_STORY_CHECK_ROWS {
+        out.extend_from_slice(
+            &emu.peek_range(bg_row_addr(row) + 1, ORACLE_STORY_COLS)
+                .map_err(emu_err)?,
+        );
+    }
+    Ok(out)
+}
+
+/// Render the story tiles as text lines (for evidence and diagnostics).
+#[must_use]
+pub fn oracle_story_text(tiles: &[u8]) -> Vec<String> {
+    tiles
+        .chunks(ORACLE_STORY_COLS)
+        .map(|row| {
+            row.iter()
+                .map(|&t| {
+                    if (0x20..0x7F).contains(&t) {
+                        t as char
+                    } else {
+                        '?'
+                    }
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+fn first_mismatch(actual: &[u8], expected: &[u8]) -> Option<(usize, u8, u8)> {
+    actual
+        .iter()
+        .zip(expected.iter())
+        .enumerate()
+        .find(|(_, (a, e))| a != e)
+        .map(|(i, (&a, &e))| (i, e, a))
+}
+
+/// The typing keyboard as it must appear in the window map: four rows of 19
+/// keys at window rows 1..=4, the cursor key drawn with its inverted tile.
+fn window_keyboard_matches(emu: &Emulator, kbcur: u8) -> Result<bool, OneTokenError> {
+    for row in 0..KB_ROWS {
+        let base = ORACLE_WINDOW_MAP + u16::from(ORACLE_KB_WINDOW_ROW + row) * BG_MAP_STRIDE;
+        let tiles = emu
+            .peek_range(base, usize::from(KB_COLS))
+            .map_err(emu_err)?;
+        for (col, &tile) in tiles.iter().enumerate() {
+            let cell = usize::from(row) * usize::from(KB_COLS) + col;
+            let key = SUBWORD_KEY_BYTES[cell];
+            let want = if cell == usize::from(kbcur) {
+                key.wrapping_add(0x80)
+            } else {
+                key
+            };
+            if tile != want {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Drive the production-style playable subword cartridge end to end:
 ///
 /// 1. boot to the keyboard and verify the ROM-baked RNG seed;
 /// 2. type an ASCII prompt using only real press/release JOYP frames;
-/// 3. verify both WRAM bytes and the visible prompt-row echo;
+/// 3. verify the WRAM bytes, the word-wrapped prompt on the story page, the
+///    caret sprite and the window-map keyboard;
 /// 4. press START, trap after on-device BPE, and compare its full u16 token
 ///    sequence exactly with [`BpeModel::encode`];
-/// 5. warm up, generate, render, and compare every sampled u16 id with the host
-///    integer mirror; and
-/// 6. verify the shell clears the prompt and returns to keyboard idle.
+/// 5. warm up, generate, and at **every** token boundary compare the sampled
+///    u16 id and the whole story page (prompt + continuation) with the host
+///    integer mirror and [`oracle_story_layout`];
+/// 6. verify THE END holds the story, then press START and verify the shell
+///    returns to a clean typing page.
 ///
 /// The emulator host-poke audit is part of the returned evidence. This runner
 /// intentionally calls neither `poke` nor `bus_write`; the cartridge must own
@@ -450,7 +607,7 @@ pub fn run_typed_subword_shell_session(
         prompt.is_ascii()
             && !prompt_bytes.is_empty()
             && prompt_bytes.len() <= usize::from(SHELL_PROMPT_CAP),
-        "typed prompt must be nonempty ASCII and fit the one-row prompt cap"
+        "typed prompt must be nonempty ASCII and fit the prompt cap"
     );
     assert_eq!(
         bpe.vocab_size(),
@@ -464,14 +621,16 @@ pub fn run_typed_subword_shell_session(
         !host_prompt_ids.is_empty() && host_prompt_ids.len() <= 64,
         "encoded prompt must fit the cartridge's u16 token buffer"
     );
-    let host_sequence = subword_host_generate(
+    let host_sequence = oracle_host_generate(
         lowered,
         cfg,
         id_bytes,
+        prompt_bytes,
         &host_prompt_ids,
         rom.rng_seed,
         rom.n_gen_tokens,
     );
+    let w = rom.oracle_wram;
 
     let mut emu = Emulator::builder()
         .boot_mode(BootMode::PostBootDmg)
@@ -523,12 +682,24 @@ pub fn run_typed_subword_shell_session(
         .peek_range(rom.prompt_bytes_addr, device_prompt_len)
         .map_err(emu_err)?;
     let prompt_bytes_match = device_prompt_bytes == prompt_bytes;
-    let mut expected_prompt_bg = vec![SUBWORD_SPACE_BYTE; usize::from(TRANSCRIPT_COLS)];
-    expected_prompt_bg[..prompt_bytes.len()].copy_from_slice(prompt_bytes);
-    let actual_prompt_bg = emu
-        .peek_range(bg_row_addr(PROMPT_ROW), usize::from(TRANSCRIPT_COLS))
+    let typed_page = oracle_story_layout([prompt_bytes]);
+    let typed_rows = usize::from(typed_page.line);
+    let actual_page = read_oracle_story(&emu)?;
+    let expected_page = oracle_story_tiles(&typed_page);
+    let caret = (
+        emu.peek(ORACLE_CARET_OAM).map_err(emu_err)?,
+        emu.peek(ORACLE_CARET_OAM + 1).map_err(emu_err)?,
+    );
+    let prompt_echo_ok = actual_page[..typed_rows * ORACLE_STORY_COLS]
+        == expected_page[..typed_rows * ORACLE_STORY_COLS]
+        && caret == oracle_caret_yx(&typed_page)
+        && emu.peek(w.line).map_err(emu_err)? == typed_page.line
+        && emu.peek(w.col).map_err(emu_err)? == typed_page.col;
+    let kbcur = emu
+        .peek(rom.layout.shell.expect("shell").kbcur)
         .map_err(emu_err)?;
-    let prompt_echo_ok = actual_prompt_bg == expected_prompt_bg;
+    let keyboard_window_ok = window_keyboard_matches(&emu, kbcur)?
+        && emu.peek(w.state).map_err(emu_err)? == ORACLE_STATE_TYPING;
     // Drain before model execution so the bounded trace cannot hide a prompt
     // or control poke behind the many subsequent ROM-bank switches.
     let mut poke_addresses = host_poke_addresses(emu.drain_trace());
@@ -551,45 +722,81 @@ pub fn run_typed_subword_shell_session(
     }
     let mut generation_m_cycles = Vec::with_capacity(host_sequence.len());
     let mut device_sequence = Vec::with_capacity(host_sequence.len());
-    for _ in 0..host_sequence.len() {
+    let mut bg_first_mismatch = None;
+    for k in 0..host_sequence.len() {
         let start = emu.m_cycle_count_floor().0;
         run_to(&mut emu, rom.token_boundary_pc, "token boundary")?;
         generation_m_cycles.push(emu.m_cycle_count_floor().0.saturating_sub(start));
         let lo = emu.peek(S_SAMPLED_ADDR).map_err(emu_err)?;
         let hi = emu.peek(S_SAMPLED_HI_ADDR).map_err(emu_err)?;
         device_sequence.push(u16::from_le_bytes([lo, hi]));
+        // Whole-page parity at every token boundary (prompt + continuation).
+        if bg_first_mismatch.is_none() {
+            let want = expected_oracle_story(prompt_bytes, &host_sequence[..=k], id_bytes);
+            let got = read_oracle_story(&emu)?;
+            let caret = (
+                emu.peek(ORACLE_CARET_OAM).map_err(emu_err)?,
+                emu.peek(ORACLE_CARET_OAM + 1).map_err(emu_err)?,
+            );
+            if let Some(m) = first_mismatch(&got, &oracle_story_tiles(&want)) {
+                bg_first_mismatch = Some(m);
+            } else if caret != oracle_caret_yx(&want) {
+                bg_first_mismatch = Some((usize::MAX, want.col, caret.1));
+            }
+        }
     }
     run_to(&mut emu, rom.gen_done_pc, "generation done")?;
 
-    let cols = usize::from(TRANSCRIPT_COLS);
-    let mut bg = Vec::with_capacity(usize::from(TRANSCRIPT_CELLS));
-    for row in 0..TRANSCRIPT_ROWS {
-        bg.extend_from_slice(&emu.peek_range(bg_row_addr(row), cols).map_err(emu_err)?);
+    let bg = read_oracle_story(&emu)?;
+    let expected_layout = expected_oracle_story(prompt_bytes, &host_sequence, id_bytes);
+    let expected_bg = oracle_story_tiles(&expected_layout);
+    if bg_first_mismatch.is_none() {
+        bg_first_mismatch = first_mismatch(&bg, &expected_bg);
     }
-    let expected_bg = expected_subword_transcript_bg(&host_sequence, id_bytes);
-    let bg_first_mismatch = bg
-        .iter()
-        .zip(expected_bg.iter())
-        .enumerate()
-        .find(|(_, (actual, expected))| actual != expected)
-        .map(|(index, (&actual, &expected))| (index, expected, actual));
     let transcript_bg_ok = bg_first_mismatch.is_none() && bg.len() == expected_bg.len();
-    let framebuffer = emu.framebuffer();
 
-    let returned_to_idle = {
-        run_to(&mut emu, rom.idle_pc, "return to typed-subword idle")?;
-        true
-    };
+    // THE END: the idle loop keeps the finished story on screen.
+    for _ in 0..8 {
+        run_to(&mut emu, rom.idle_pc, "THE END idle frame")?;
+    }
+    let framebuffer = emu.framebuffer();
+    let the_end_ok = emu.peek(w.state).map_err(emu_err)? == ORACLE_STATE_DONE
+        && emu.peek(w.phase).map_err(emu_err)? == ORACLE_PHASE_DONE
+        && read_oracle_story(&emu)? == bg
+        && emu
+            .peek_range(ORACLE_WINDOW_MAP + 2, 7)
+            .map_err(emu_err)?
+            .as_slice()
+            == b"THE END";
+
+    // START leaves THE END: drawer out, page wipe, keyboard back in.
+    emu.set_joypad(JoypadFrame::pressed(Button::Start));
+    run_to(&mut emu, rom.idle_pc, "THE END START press")?;
+    emu.set_joypad(JoypadFrame::default());
+    let mut returned_to_idle = false;
+    for _ in 0..240 {
+        run_to(&mut emu, rom.idle_pc, "new-story transition frame")?;
+        if emu.peek(w.state).map_err(emu_err)? == ORACLE_STATE_TYPING {
+            returned_to_idle = true;
+            break;
+        }
+    }
     let prompt_len_after = emu.peek(rom.prompt_byte_len_addr).map_err(emu_err)?;
     let token_len_after = emu.peek(rom.prompt_token_len_addr).map_err(emu_err)?;
-    let prompt_bg_after = emu
-        .peek_range(bg_row_addr(PROMPT_ROW), usize::from(TRANSCRIPT_COLS))
+    let fresh = read_oracle_story(&emu)?;
+    let fresh_ok = fresh.chunks(ORACLE_STORY_COLS).enumerate().all(|(i, row)| {
+        let r = i + usize::from(ORACLE_STORY_FIRST_ROW);
+        (4..=7).contains(&r) || row.iter().all(|&t| t == SUBWORD_SPACE_BYTE)
+    });
+    let kbcur = emu
+        .peek(rom.layout.shell.expect("shell").kbcur)
         .map_err(emu_err)?;
     let prompt_reset_ok = prompt_len_after == 0
         && token_len_after == 0
-        && prompt_bg_after
-            .iter()
-            .all(|&tile| tile == SUBWORD_SPACE_BYTE);
+        && fresh_ok
+        && emu.peek(w.line).map_err(emu_err)? == ORACLE_STORY_FIRST_ROW
+        && emu.peek(w.col).map_err(emu_err)? == 0
+        && window_keyboard_matches(&emu, kbcur)?;
     poke_addresses.extend(host_poke_addresses(emu.drain_trace()));
 
     let generation = SubwordSessionResult {
@@ -613,10 +820,12 @@ pub fn run_typed_subword_shell_session(
         device_prompt_bytes,
         prompt_bytes_match,
         prompt_echo_ok,
+        keyboard_window_ok,
         host_prompt_ids,
         device_prompt_ids,
         tokenization_matches,
         tokenization_m_cycles,
+        the_end_ok,
         returned_to_idle,
         prompt_reset_ok,
         generation,

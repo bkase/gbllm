@@ -1,0 +1,37 @@
+[boot] idle reached; frame grid anchored at M=5962802
+[typing] prompt "Deep in the forest" entered with 266 JOYP frames; video frames so far 151
+[bpe] tokenize done at M=11780285
+[prefill] warm boundary 1/6 at M=16813332 (+4.203 s)
+[prefill] warm boundary 2/6 at M=21325218 (+4.303 s)
+[keyframe] prefill at M=24660055 routed=3
+[prefill] warm boundary 3/6 at M=25837114 (+4.303 s)
+[prefill] warm boundary 4/6 at M=30366558 (+4.320 s)
+[prefill] warm boundary 5/6 at M=34896012 (+4.320 s)
+[prefill] warm boundary 6/6 at M=45096064 (+9.728 s)
+[generate] token 1 at M=45131458 (+0.034 s) phase=2 beats=0
+[generate] token 2 at M=55349056 (+9.744 s) phase=2 beats=0
+[generate] token 3 at M=65584207 (+9.761 s) phase=2 beats=10
+[generate] token 4 at M=75854467 (+9.794 s) phase=2 beats=5
+[generate] token 5 at M=86124718 (+9.794 s) phase=2 beats=1
+[generate] token 6 at M=96394981 (+9.794 s) phase=2 beats=10
+[generate] token 7 at M=106665246 (+9.794 s) phase=2 beats=6
+[generate] token 8 at M=116970609 (+9.828 s) phase=2 beats=1
+[generate] token 9 at M=127258425 (+9.811 s) phase=2 beats=9
+[generate] token 10 at M=137563818 (+9.828 s) phase=2 beats=4
+[generate] token 11 at M=147869184 (+9.828 s) phase=2 beats=0
+[generate] token 12 at M=158174558 (+9.828 s) phase=2 beats=8
+[keyframe] generating at M=164774491 routed=5
+[generate] token 13 at M=168515045 (+9.861 s) phase=2 beats=2
+[generate] token 14 at M=178855523 (+9.861 s) phase=2 beats=9
+[generate] token 15 at M=189196005 (+9.861 s) phase=2 beats=5
+[generate] token 16 at M=199571605 (+9.895 s) phase=2 beats=0
+[generate] token 17 at M=209947199 (+9.895 s) phase=2 beats=6
+[generate] token 18 at M=220340350 (+9.912 s) phase=2 beats=0
+[generate] token 19 at M=230715946 (+9.895 s) phase=2 beats=6
+[generate] token 20 at M=241091560 (+9.895 s) phase=2 beats=1
+[generate] token 21 at M=251519808 (+9.945 s) phase=2 beats=7
+[generate] token 22 at M=261930525 (+9.928 s) phase=2 beats=0
+[generate] token 23 at M=272358785 (+9.945 s) phase=2 beats=7
+[generate] token 24 at M=282804616 (+9.962 s) phase=3 beats=0
+[done] generation done at M=282839161
+[video] 965 frames (32.17 s at 30 fps): typing 5.03 s, prefill+generation 23.63 s, THE END 3.50 s; ui_state=1 phase=3

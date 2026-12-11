@@ -298,6 +298,28 @@ pub struct ShellWram {
     pub end: u16,
 }
 
+/// T-MAC row batch between Pocket Oracle checkpoints (power of two, <= 128).
+const TMAC_UI_BATCH_ROWS: usize = 32;
+
+/// Maximum MoE blocks whose routed expert the Pocket Oracle shell displays.
+pub const UI_TEL_MAX_BLOCKS: usize = 8;
+
+impl ShellWram {
+    /// Pocket Oracle telemetry: number of MoE blocks routed in the current
+    /// pass (`0..=n_blocks`, reset by the shell at every token boundary).
+    #[must_use]
+    pub const fn ui_tel_routed(&self) -> u16 {
+        self.prompt + 0x68
+    }
+
+    /// Pocket Oracle telemetry: `EXPERT_SEL` captured right after block
+    /// `b`'s router (`UI_TEL_MAX_BLOCKS` bytes, indexed by block).
+    #[must_use]
+    pub const fn ui_tel_experts(&self) -> u16 {
+        self.prompt + 0x69
+    }
+}
+
 /// Paged-epilogue WRAM block (allocated ONLY when
 /// `topology.logit_paging == Paged`). One extra page holds the running top-1
 /// argmax id, the top-k heap, and the finalized candidate id/weight arrays; the
@@ -5859,6 +5881,8 @@ fn emit_tmac_gen_tile_run(asm: &mut ModelAsm) {
     ld_rr(asm, Reg8::H, Reg8::D);
     ld_rr(asm, Reg8::L, Reg8::E);
     asm.call("tmac_gen_call_hl");
+    // The generated head chunk restored SP before RET: ordinary stack, A dead.
+    emit_ui_poll(asm, false);
     asm.i(Instr::Pop {
         dst: Reg16Stack::BC,
     });
@@ -8741,6 +8765,59 @@ where
 /// chunks, which pushed the shell driver past the bank-0 window
 /// ([`ModelRomError::DriverOverflowsBank0`]), so the loop form is the
 /// scaling-correct emission (bd-pp43d).
+/// Pocket Oracle compute checkpoint (emitted only when [`ModelAsm::ui_poll`]
+/// is set by the interactive subword shell). The DMG timer runs free at
+/// 16 Hz with IE = IME = 0, so the sticky `IF.2` request is polled here on the
+/// ordinary call stack: `ldh a,[IF]; bit 2,a; call nz,ui_tick` (8 M-cycles on
+/// a miss). `ui_tick` (ROM0) preserves BC/DE/HL, never touches ROM/RAM bank
+/// registers, SP-relative data or model memory. With `save_af` the poll also
+/// preserves A and flags (15 M-cycles on a miss).
+pub(crate) fn emit_ui_poll(asm: &mut ModelAsm, save_af: bool) {
+    if !asm.ui_poll {
+        return;
+    }
+    let label = asm.fresh("ui_poll");
+    asm.label(&label);
+    if save_af {
+        asm.i(Instr::Push {
+            src: Reg16Stack::AF,
+        });
+    }
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(0x0F),
+    });
+    asm.i(Instr::Bit {
+        bit: BitIndex::B2,
+        target: CbTarget::Reg(Reg8::A),
+    });
+    asm.call_cond(Some(Cond::NZ), "ui_tick");
+    if save_af {
+        asm.i(Instr::Pop {
+            dst: Reg16Stack::AF,
+        });
+    }
+}
+
+/// Pocket Oracle router telemetry: after block `block`'s router has
+/// committed `EXPERT_SEL`, copy it into the shell's per-block expert array
+/// and publish how many blocks have routed this pass. Reads model state only;
+/// emits nothing unless [`ModelAsm::ui_poll`] is set on a shell layout.
+fn emit_ui_router_telemetry(asm: &mut ModelAsm, plan: &StateRomPlan, block: usize) {
+    if !asm.ui_poll || plan.moe.is_none() {
+        return;
+    }
+    let Some(sh) = plan.layout.shell else {
+        return;
+    };
+    if block >= UI_TEL_MAX_BLOCKS {
+        return;
+    }
+    a_from(asm, S_EXPERT_SEL_ADDR);
+    a_to(asm, sh.ui_tel_experts() + block as u16);
+    ld_r_imm(asm, Reg8::A, (block + 1) as u8);
+    a_to(asm, sh.ui_tel_routed());
+}
+
 fn emit_call_chunks(asm: &mut ModelAsm, n_chunks: usize, next_bank: &mut u16) {
     if n_chunks == 0 {
         return;
@@ -8788,6 +8865,7 @@ fn emit_chunk_run(asm: &mut ModelAsm, animate: bool) {
     if animate {
         asm.call("anim_tick");
     }
+    emit_ui_poll(asm, false);
     // Advance the 9-bit bank number (lo wrap carries into the ROMB1 bit).
     a_from(asm, CHUNK_BANK);
     inc_a(asm);
@@ -8950,14 +9028,45 @@ fn emit_tmac_tile_loop_rows(
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
     });
+    // Row counter = REM_HI full batches after a first batch of REM_LO rows.
+    // The batch is 256 rows (the original 16-bit DJNZ) or, for the Pocket
+    // Oracle shell, `TMAC_UI_BATCH_ROWS` rows so an ordinary-stack UI
+    // checkpoint runs between batches with zero added per-row cost.
+    let batch = if asm.ui_poll { TMAC_UI_BATCH_ROWS } else { 256 };
     match rows {
         TmacTileRows::Const(n_rows) => {
             debug_assert!(n_rows >= 1);
-            ld_r_imm(asm, Reg8::A, (n_rows & 0xFF) as u8);
+            ld_r_imm(asm, Reg8::A, (((n_rows - 1) % batch + 1) & 0xFF) as u8);
             asm.i(Instr::LdHighDirectFromA {
                 offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
             });
-            ld_r_imm(asm, Reg8::A, ((n_rows - 1) >> 8) as u8);
+            ld_r_imm(asm, Reg8::A, ((n_rows - 1) / batch) as u8);
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+            });
+        }
+        TmacTileRows::Mem(addr) if asm.ui_poll => {
+            // rows in 1..=255: REM_LO = (rows-1) % 32 + 1, REM_HI = (rows-1) / 32.
+            a_from(asm, addr);
+            asm.i(Instr::Dec8 {
+                dst: IncDec8Target::Reg(Reg8::A),
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+            asm.i(Instr::AndA {
+                src: AluSrc8::Imm((TMAC_UI_BATCH_ROWS - 1) as u8),
+            });
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::A),
+            });
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+            });
+            ld_rr(asm, Reg8::A, Reg8::B);
+            for _ in 0..TMAC_UI_BATCH_ROWS.trailing_zeros() {
+                asm.i(Instr::Srl {
+                    target: CbTarget::Reg(Reg8::A),
+                });
+            }
             asm.i(Instr::LdHighDirectFromA {
                 offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
             });
@@ -9129,8 +9238,19 @@ fn emit_tmac_tile_loop_rows(
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
     });
+    if asm.ui_poll {
+        // Pocket Oracle batch boundary: reload the next 32-row batch, then
+        // one ordinary-stack checkpoint. Only `HL` (packed-weight cursor) is
+        // live; `ui_tick` preserves it.
+        ld_r_imm(asm, Reg8::A, TMAC_UI_BATCH_ROWS as u8);
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+        });
+        emit_ui_poll(asm, false);
+    }
     asm.jp(None, &row_loop);
     asm.label(&tile_done);
+    emit_ui_poll(asm, true);
 }
 
 /// Emit the bank-0 [`WeightLowering::TmacPacked`] runtime routines:
@@ -9716,6 +9836,7 @@ pub(crate) fn emit_forward_state_stage(
     let mv = &mut cur.mv;
     // --- state stage ---
     asm.call("advance_state");
+    emit_ui_poll(asm, true);
     if !plan.precompute_state_in {
         // `advance_state` consumed matvec 0 (`state_in`). Advance our cursor so
         // FFN block 0 dispatches the first FFN matrix.
@@ -9730,6 +9851,7 @@ pub(crate) fn emit_forward_state_stage(
     emit_call_chunks(asm, plan.state_out_chunks.len(), &mut state_out_bank);
     set_bank(asm, params_bank);
     asm.call("state_out_ep");
+    emit_ui_poll(asm, true);
 }
 
 /// One FFN block (norm, router, up, GELU epilogue, down, down epilogue),
@@ -9757,6 +9879,7 @@ pub(crate) fn emit_forward_ffn_block(
         // mutating any LUT byte), then immediately run `moe_up` on the
         // exact same tables.
         asm.call("norm24");
+        emit_ui_poll(asm, true);
         if block == 0 && l.dumps_enabled {
             emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
         }
@@ -9765,11 +9888,13 @@ pub(crate) fn emit_forward_ffn_block(
             plan.tmac_ffn_lut_bank
                 .expect("ternary_norm requires TmacPacked LUT bank"),
         );
+        emit_ui_poll(asm, true);
         set_bank(asm, moe.router_bank[block] as u16);
         asm.i(Instr::Call {
             cond: None,
             addr: CHUNK_ENTRY,
         });
+        emit_ui_router_telemetry(asm, plan, block);
         asm.call("moe_up");
     } else {
         // Rank-2 MoE runs the fixed-point router on the RAW pre-norm
@@ -9782,8 +9907,10 @@ pub(crate) fn emit_forward_ffn_block(
                 addr: CHUNK_ENTRY,
             });
         }
+        emit_ui_router_telemetry(asm, plan, block);
 
         asm.call("norm24");
+        emit_ui_poll(asm, true);
         if block == 0 && l.dumps_enabled {
             emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
         }
@@ -9820,7 +9947,9 @@ pub(crate) fn emit_forward_ffn_block(
         // `DE = up_scale` intact.
         emit_load_de(asm, RT_DISP + 4);
     }
+    emit_ui_poll(asm, true);
     asm.call("up_ep16");
+    emit_ui_poll(asm, true);
     if block == 0 && l.dumps_enabled {
         emit_copy16(asm, l.act, l.dump_gelu0, t.d_ff);
     }
@@ -9848,10 +9977,12 @@ pub(crate) fn emit_forward_ffn_block(
     } else if block == 0 && l.dumps_enabled {
         emit_load_de(asm, RT_DISP + 10);
     }
+    emit_ui_poll(asm, true);
     match l.down_width {
         AccWidth::I16 => asm.call("down_ep24"),
         AccWidth::I24 => asm.call("down_ep24w"),
     }
+    emit_ui_poll(asm, true);
 }
 
 /// Copy the post-block residual to its per-block dump slot (when allocated).
@@ -9873,6 +10004,7 @@ pub(crate) fn emit_forward_final_head(asm: &mut ModelAsm, plan: &StateRomPlan) {
     let l = &plan.layout;
     let t = &l.topology;
     asm.call("norm24");
+    emit_ui_poll(asm, true);
     if l.dumps_enabled {
         emit_copy16(asm, l.act, l.dump_qdump, t.d_model);
     }
