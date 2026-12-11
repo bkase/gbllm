@@ -62,14 +62,28 @@
 //!   in-projection delta `m = scale_raw * acc` lands **exactly** (no
 //!   rounding on accumulate).
 //! - The decay multiply is `sign(h) * ((|h| * decay_raw + 128) >> 8)` — a
-//!   per-slot Q8.8 integer multiply with round-half-away-from-zero. All MT4
-//!   decay raws {128, 192, 224, 240} fit u8, which the loader validates.
+//!   per-slot Q8.8 integer multiply with round-half-away-from-zero. Any
+//!   decay raw `<= 255` fits the u8 device table, which the loader
+//!   validates: the MT4 raws {128, 192, 224, 240} and the extended champion
+//!   raws {128, 224, 248, 252} alike (there is no cap at 240).
 //! - The residual stream is **i24 Q19.5** (resolution 1/32, range
 //!   +/-262143.97), three bytes per lane with byte-serial adds on device.
 //!
 //! Every documented divergence between (2) and (1) is listed in
 //! [`STATE_INT_SEMANTIC_DIVERGENCES`] and measured by the fidelity phase in
 //! `gbf-bench`.
+//!
+//! # Optional split-head binary-key Hopfield memory
+//!
+//! A checkpoint may carry a [`HopfieldCheckpoint`]
+//! ([`HOPFIELD_INT_SEMANTICS_VERSION`], `hopfield_mem.py` hard-QAT path):
+//! one KV writer after FFN block `write_after_block` plus read heads after
+//! each `readers[i].after_block`, sharing one [`HopfieldRingState`]. At each
+//! active slot the post-FFN residual is normed ONCE with [`int_norm_quant24`];
+//! the write (packed sign keys, Int8 values) happens before the read at the
+//! same slot, so the writer's own head sees the current token at age 0.
+//! Models without the block are byte-identical to `state-int-semantics.v2`;
+//! Hopfield divergences live in [`HOPFIELD_INT_SEMANTIC_DIVERGENCES`].
 
 use std::fmt;
 
@@ -1062,6 +1076,10 @@ pub struct StateCheckpoint {
     pub state_out: TernaryLayer,
     decay_raw: Vec<u16>,
     blocks: Vec<BlockFfn>,
+    /// Optional split-head binary-key modern Hopfield SRAM cache
+    /// (`hopfield-int-semantics.v1`). `None` for every pre-Hopfield export,
+    /// which keeps the whole pipeline byte-identical.
+    hopfield: Option<HopfieldCheckpoint>,
 }
 
 /// State-checkpoint validation failure.
@@ -1169,6 +1187,11 @@ pub enum StateModelError {
         n_experts: usize,
         block_is_moe: bool,
     },
+    /// The optional Hopfield memory block failed structural validation
+    /// (geometry, placement, shapes, trits, or table ranges).
+    Hopfield {
+        reason: String,
+    },
     Model(ModelRefError),
 }
 
@@ -1189,7 +1212,7 @@ impl fmt::Display for StateModelError {
             Self::NonFiniteEmbedding => write!(f, "embedding contains non-finite values"),
             Self::DecayRawTooWide { slot, raw } => write!(
                 f,
-                "decay slot {slot} raw {raw} exceeds the u8 device table (MT4 rates are <= 240)"
+                "decay slot {slot} raw {raw} exceeds the u8 device table (decay raws must be <= 255)"
             ),
             Self::StateInAccTooWide { row, bound } => write!(
                 f,
@@ -1275,6 +1298,7 @@ impl fmt::Display for StateModelError {
                  Moe blocks",
                 if *block_is_moe { "Moe" } else { "Dense" }
             ),
+            Self::Hopfield { reason } => write!(f, "hopfield memory: {reason}"),
             Self::Model(e) => write!(f, "{e}"),
         }
     }
@@ -1451,7 +1475,23 @@ impl StateCheckpoint {
             state_out,
             decay_raw,
             blocks,
+            hopfield: None,
         })
+    }
+
+    /// Attach a split-head binary-key Hopfield memory, validated against this
+    /// checkpoint's topology. Checkpoints built without this call carry no
+    /// Hopfield block and forward byte-identically to before it existed.
+    pub fn with_hopfield(mut self, hopfield: HopfieldCheckpoint) -> Result<Self, StateModelError> {
+        hopfield.validate(&self.topology)?;
+        self.hopfield = Some(hopfield);
+        Ok(self)
+    }
+
+    /// The optional Hopfield memory block.
+    #[must_use]
+    pub fn hopfield(&self) -> Option<&HopfieldCheckpoint> {
+        self.hopfield.as_ref()
     }
 
     #[must_use]
@@ -1500,6 +1540,798 @@ impl StateCheckpoint {
 }
 
 // ---------------------------------------------------------------------------
+// split-head binary-key modern Hopfield memory (hopfield-int-semantics.v1)
+// ---------------------------------------------------------------------------
+
+/// Version of the split-head binary-key modern Hopfield memory integer
+/// contract (`experiments/vsa-memory/hopfield_mem.py`, hard-QAT path). It is
+/// versioned independently of [`STATE_INT_SEMANTICS_VERSION`] because a model
+/// without a Hopfield block is byte-identical to `state-int-semantics.v2`.
+pub const HOPFIELD_INT_SEMANTICS_VERSION: &str = "hopfield-int-semantics.v1";
+/// Entries in the ROM exp LUT (`EXP_LUT[d] = floor(255 * exp(-d / U) + 0.5)`).
+pub const HOPFIELD_EXP_LUT_LEN: usize = 256;
+/// Largest per-head score multiplier `m_h` (`clamp(round(beta*U/d_kh), 0, 127)`).
+pub const HOPFIELD_SCORE_MULT_MAX: u8 = 127;
+/// Host ceiling on `cache_len` (mirrors the trainer's `HopfieldConfig` bound;
+/// the SRAM ring placement is a ROM-planner constraint, not a host one).
+pub const HOPFIELD_CACHE_LEN_MAX: usize = 1024;
+
+/// Documented places where the Hopfield integer semantics diverge from the
+/// trainer's hard-QAT forward. Kept separate from
+/// [`STATE_INT_SEMANTIC_DIVERGENCES`] so pre-Hopfield evidence reports are
+/// unchanged.
+pub const HOPFIELD_INT_SEMANTIC_DIVERGENCES: [&str; 4] = [
+    "Hopfield norm input: q_i8 = int_norm_quant24(x) on the i24 Q19.5 residual (the same integer RMS norm + Int8 quant every FFN block uses); the trainer uses rms_norm_clip then quantize_act_int8 (round-ties-even). Key/query bits are exact integer signs (bit r = sum_c W[r,c]*q_c >= 0) in both, so they differ only where q differs.",
+    "W_v value epilogue: v_i8 = clamp(round_half_even(scale_raw * dot / 256), -127, 127) with dot = sum_c W_v[r,c]*q_c, computed in exact integers (hopfield_scale_to_act); identical to the trainer's _exact_int8_proj, so it introduces no divergence of its own.",
+    "W_o output epilogue: y_i8 = clamp(round_half_even(scale_raw * sum_j W_o[r,j]*r_i8[j] / 256), -127, 127) in exact integers (the same rule as W_v / _exact_int8_proj), added to the residual through the state y_resid_lut (round_ties_even(p * 256 / 127) on the Q19.5 grid) with mod-2^24 wrapping; the trainer adds act_fake_quant(W_o(r * 8/127)) in f32.",
+    "Retrieval (XOR+popcount scores, z = m_h*s + rb[h, age], EXP_LUT weights, floor((2*acc + den) / (2*den))) is exact integer arithmetic in both; it introduces no divergence of its own.",
+];
+
+/// Build the ROM exp LUT: `EXP_LUT[d] = floor(255 * exp(-d / lut_units) + 0.5)`
+/// (`build_exp_lut` in `hopfield_mem.py`). The manifest's `exp_lut_u8` table is
+/// authoritative; this helper exists for synthetic checkpoints and audits.
+#[must_use]
+pub fn hopfield_exp_lut(lut_units: u32) -> [u8; HOPFIELD_EXP_LUT_LEN] {
+    assert!(lut_units >= 1, "lut_units must be >= 1");
+    let mut lut = [0u8; HOPFIELD_EXP_LUT_LEN];
+    for (d, entry) in lut.iter_mut().enumerate() {
+        let w = (255.0 * (-(d as f64) / f64::from(lut_units)).exp() + 0.5).floor();
+        *entry = w.clamp(0.0, 255.0) as u8;
+    }
+    lut
+}
+
+/// Cache geometry of one Hopfield KV ring.
+///
+/// Heads split the SAME key bits / value dims: head `h` owns key bits
+/// `[h*d_kh, (h+1)*d_kh)` (= packed bytes `[h*d_kh/8, (h+1)*d_kh/8)`) and value
+/// dims `[h*d_vh, (h+1)*d_vh)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HopfieldGeometry {
+    pub cache_len: usize,
+    pub key_bits: usize,
+    pub val_dim: usize,
+    pub n_heads: usize,
+    /// LUT units per nat (`U`), recorded for provenance; the integer forward
+    /// only consumes the exported `exp_lut_u8` table.
+    pub lut_units: u32,
+}
+
+impl HopfieldGeometry {
+    /// The Sci-Fi/Fantasy champion geometry (`cache_len=128`, 192 key bits,
+    /// 48 value dims, 4 heads, `U=32`).
+    pub const CHAMPION: Self = Self {
+        cache_len: 128,
+        key_bits: 192,
+        val_dim: 48,
+        n_heads: 4,
+        lut_units: 32,
+    };
+
+    /// Key bits per head.
+    #[must_use]
+    pub fn d_kh(&self) -> usize {
+        self.key_bits / self.n_heads
+    }
+
+    /// Value dims per head.
+    #[must_use]
+    pub fn d_vh(&self) -> usize {
+        self.val_dim / self.n_heads
+    }
+
+    /// Packed key bytes per slot (`key_bits / 8`).
+    #[must_use]
+    pub fn key_bytes(&self) -> usize {
+        self.key_bits / 8
+    }
+
+    /// Packed key bytes per head (`d_kh / 8`).
+    #[must_use]
+    pub fn head_key_bytes(&self) -> usize {
+        self.d_kh() / 8
+    }
+
+    /// Structural `|z|` bound: `127 * d_kh + 128` (must fit i16 on device).
+    #[must_use]
+    pub fn z_structural_bound(&self) -> i32 {
+        i32::from(HOPFIELD_SCORE_MULT_MAX) * self.d_kh() as i32 + 128
+    }
+
+    pub fn validate(&self) -> Result<(), StateModelError> {
+        let fail = |reason: String| Err(StateModelError::Hopfield { reason });
+        if self.n_heads == 0 {
+            return fail("n_heads must be >= 1".into());
+        }
+        if self.key_bits == 0 || !self.key_bits.is_multiple_of(self.n_heads) {
+            return fail(format!(
+                "key_bits {} must be a positive multiple of n_heads {}",
+                self.key_bits, self.n_heads
+            ));
+        }
+        if !self.d_kh().is_multiple_of(8) {
+            return fail(format!(
+                "per-head key bits d_kh = {} must be byte aligned",
+                self.d_kh()
+            ));
+        }
+        if self.val_dim == 0 || !self.val_dim.is_multiple_of(self.n_heads) || self.val_dim > 255 {
+            return fail(format!(
+                "val_dim {} must be a positive multiple of n_heads {} and <= 255 \
+                 (W_o fan-in / u8 value loops)",
+                self.val_dim, self.n_heads
+            ));
+        }
+        if self.cache_len == 0 || self.cache_len > HOPFIELD_CACHE_LEN_MAX {
+            return fail(format!(
+                "cache_len {} outside 1..={HOPFIELD_CACHE_LEN_MAX}",
+                self.cache_len
+            ));
+        }
+        if self.lut_units == 0 {
+            return fail("lut_units must be >= 1".into());
+        }
+        if self.z_structural_bound() > i32::from(i16::MAX) {
+            return fail(format!(
+                "structural score bound 127 * d_kh + 128 = {} escapes i16",
+                self.z_structural_bound()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One Hopfield read head: a binary query projection plus the scaled ternary
+/// output projection and per-head retrieval tables. The reader at
+/// `after_block == write_after_block` is the writer's own read head.
+#[derive(Debug, Clone)]
+pub struct HopfieldReaderCheckpoint {
+    /// 0-based FFN block after which this head reads (post-FFN residual).
+    pub after_block: usize,
+    /// Sign-only ternary query projection, row-major `[key_bits, d_model]`.
+    pub w_q: Vec<i8>,
+    /// Scaled ternary output projection `[d_model, val_dim]` (Q8.8 row scales).
+    pub w_o: TernaryLayer,
+    /// Per-head score multiplier `m_h in 0..=127` (`[n_heads]`).
+    pub score_mult_u8: Vec<u8>,
+    /// Per-head recency bias by age, row-major `[n_heads, cache_len]`.
+    pub recency_bias_i8: Vec<i8>,
+}
+
+/// The exported split-head binary-key modern Hopfield memory: one KV writer
+/// after `write_after_block` plus read heads (`readers`, ascending
+/// `after_block`) sharing its SRAM ring.
+#[derive(Debug, Clone)]
+pub struct HopfieldCheckpoint {
+    pub geometry: HopfieldGeometry,
+    /// 0-based FFN block after which the writer runs (post-FFN residual).
+    pub write_after_block: usize,
+    /// ROM exp LUT `EXP_LUT[d]` (authoritative as exported).
+    pub exp_lut_u8: [u8; HOPFIELD_EXP_LUT_LEN],
+    /// Sign-only ternary key projection, row-major `[key_bits, d_model]`.
+    pub w_k: Vec<i8>,
+    /// Scaled ternary value projection `[val_dim, d_model]` (Q8.8 row scales).
+    pub w_v: TernaryLayer,
+    pub readers: Vec<HopfieldReaderCheckpoint>,
+}
+
+fn hopfield_check_trits(what: &str, w: &[i8], expected: usize) -> Result<(), StateModelError> {
+    if w.len() != expected {
+        return Err(StateModelError::Hopfield {
+            reason: format!("{what}: expected {expected} trits, got {}", w.len()),
+        });
+    }
+    if let Some((index, &value)) = w.iter().enumerate().find(|(_, v)| !(-1..=1).contains(*v)) {
+        return Err(StateModelError::Hopfield {
+            reason: format!("{what}[{index}] = {value} not in {{-1, 0, +1}}"),
+        });
+    }
+    Ok(())
+}
+
+fn hopfield_check_layer(
+    what: &str,
+    layer: &TernaryLayer,
+    rows: usize,
+    cols: usize,
+) -> Result<(), StateModelError> {
+    if layer.rows() != rows || layer.cols() != cols {
+        return Err(StateModelError::Hopfield {
+            reason: format!(
+                "{what}: expected shape [{rows}, {cols}], got [{}, {}]",
+                layer.rows(),
+                layer.cols()
+            ),
+        });
+    }
+    Ok(())
+}
+
+impl HopfieldCheckpoint {
+    /// Read placements in ascending order (the manifest's `read_after_blocks`).
+    #[must_use]
+    pub fn read_after_blocks(&self) -> Vec<usize> {
+        self.readers.iter().map(|r| r.after_block).collect()
+    }
+
+    /// A fresh, empty ring sized for this memory.
+    #[must_use]
+    pub fn new_state(&self) -> HopfieldRingState {
+        HopfieldRingState::new(self.geometry)
+    }
+
+    /// Structural validation against the model topology.
+    pub fn validate(&self, t: &StateTopology) -> Result<(), StateModelError> {
+        let g = self.geometry;
+        g.validate()?;
+        let fail = |reason: String| Err(StateModelError::Hopfield { reason });
+        if self.write_after_block >= t.n_blocks {
+            return fail(format!(
+                "write_after_block {} outside 0..{}",
+                self.write_after_block, t.n_blocks
+            ));
+        }
+        hopfield_check_trits("writer w_k", &self.w_k, g.key_bits * t.d_model)?;
+        hopfield_check_layer("writer w_v", &self.w_v, g.val_dim, t.d_model)?;
+        let mut prev: Option<usize> = None;
+        for (i, r) in self.readers.iter().enumerate() {
+            if r.after_block < self.write_after_block || r.after_block >= t.n_blocks {
+                return fail(format!(
+                    "readers[{i}].after_block {} outside {}..{} (readers sit at/after the writer)",
+                    r.after_block, self.write_after_block, t.n_blocks
+                ));
+            }
+            if prev.is_some_and(|p| r.after_block <= p) {
+                return fail(format!(
+                    "readers[{i}].after_block {} must be strictly ascending",
+                    r.after_block
+                ));
+            }
+            prev = Some(r.after_block);
+            hopfield_check_trits(&format!("readers[{i}].w_q"), &r.w_q, g.key_bits * t.d_model)?;
+            hopfield_check_layer(&format!("readers[{i}].w_o"), &r.w_o, t.d_model, g.val_dim)?;
+            if r.score_mult_u8.len() != g.n_heads {
+                return fail(format!(
+                    "readers[{i}].score_mult_u8: expected {} entries, got {}",
+                    g.n_heads,
+                    r.score_mult_u8.len()
+                ));
+            }
+            if let Some((h, &m)) = r
+                .score_mult_u8
+                .iter()
+                .enumerate()
+                .find(|(_, m)| **m > HOPFIELD_SCORE_MULT_MAX)
+            {
+                return fail(format!(
+                    "readers[{i}].score_mult_u8[{h}] = {m} exceeds {HOPFIELD_SCORE_MULT_MAX}"
+                ));
+            }
+            if r.recency_bias_i8.len() != g.n_heads * g.cache_len {
+                return fail(format!(
+                    "readers[{i}].recency_bias_i8: expected {} entries, got {}",
+                    g.n_heads * g.cache_len,
+                    r.recency_bias_i8.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Runtime KV ring of one Hopfield memory (mirrors the device SRAM cache).
+///
+/// Slot `s` holds packed key bytes `keys[s*key_bytes..(s+1)*key_bytes]`
+/// (LSB-first: key bit `r` is bit `r & 7` of byte `r >> 3`) and Int8 values
+/// `values[s*val_dim..(s+1)*val_dim]`. `head` is the NEXT slot to write;
+/// `valid_len` counts initialized slots (saturating at `cache_len`). The slot
+/// at age `a` (`a = 0` = most recent) is `(head + cache_len - 1 - a) % cache_len`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HopfieldRingState {
+    cache_len: usize,
+    key_bytes: usize,
+    val_dim: usize,
+    pub keys: Vec<u8>,
+    pub values: Vec<i8>,
+    pub head: usize,
+    pub valid_len: usize,
+}
+
+impl HopfieldRingState {
+    /// An empty ring (all bytes zero, `head = valid_len = 0`).
+    #[must_use]
+    pub fn new(geometry: HopfieldGeometry) -> Self {
+        Self {
+            cache_len: geometry.cache_len,
+            key_bytes: geometry.key_bytes(),
+            val_dim: geometry.val_dim,
+            keys: vec![0u8; geometry.cache_len * geometry.key_bytes()],
+            values: vec![0i8; geometry.cache_len * geometry.val_dim],
+            head: 0,
+            valid_len: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn cache_len(&self) -> usize {
+        self.cache_len
+    }
+
+    #[must_use]
+    pub fn key_bytes(&self) -> usize {
+        self.key_bytes
+    }
+
+    #[must_use]
+    pub fn val_dim(&self) -> usize {
+        self.val_dim
+    }
+
+    /// Packed key bytes of `slot`.
+    #[must_use]
+    pub fn slot_key(&self, slot: usize) -> &[u8] {
+        &self.keys[slot * self.key_bytes..(slot + 1) * self.key_bytes]
+    }
+
+    /// Int8 value vector of `slot`.
+    #[must_use]
+    pub fn slot_value(&self, slot: usize) -> &[i8] {
+        &self.values[slot * self.val_dim..(slot + 1) * self.val_dim]
+    }
+
+    /// Ring slot holding the entry of age `age` (`0` = most recent write).
+    #[must_use]
+    pub fn slot_for_age(&self, age: usize) -> usize {
+        assert!(
+            age < self.valid_len,
+            "age {age} >= valid_len {}",
+            self.valid_len
+        );
+        (self.head + self.cache_len - 1 - age) % self.cache_len
+    }
+
+    /// Store `(k_bits, v_i8)` at `head`, advance `head` mod `cache_len`, and
+    /// grow `valid_len` (saturating). Returns the slot written.
+    pub fn push(&mut self, k_bits: &[u8], v_i8: &[i8]) -> usize {
+        assert_eq!(k_bits.len(), self.key_bytes, "packed key width");
+        assert_eq!(v_i8.len(), self.val_dim, "value width");
+        let slot = self.head;
+        self.keys[slot * self.key_bytes..(slot + 1) * self.key_bytes].copy_from_slice(k_bits);
+        self.values[slot * self.val_dim..(slot + 1) * self.val_dim].copy_from_slice(v_i8);
+        self.head = (self.head + 1) % self.cache_len;
+        self.valid_len = (self.valid_len + 1).min(self.cache_len);
+        slot
+    }
+
+    /// Clear the ring back to the stream-start state.
+    pub fn reset(&mut self) {
+        self.keys.fill(0);
+        self.values.fill(0);
+        self.head = 0;
+        self.valid_len = 0;
+    }
+
+    fn assert_geometry(&self, g: HopfieldGeometry) {
+        assert!(
+            self.cache_len == g.cache_len
+                && self.key_bytes == g.key_bytes()
+                && self.val_dim == g.val_dim,
+            "HopfieldRingState geometry ({}, {}, {}) does not match the model ({}, {}, {})",
+            self.cache_len,
+            self.key_bytes,
+            self.val_dim,
+            g.cache_len,
+            g.key_bytes(),
+            g.val_dim
+        );
+    }
+}
+
+/// Pinned key/query bit packing: for each row `r` of the row-major ternary
+/// matrix `w_tern` (`[rows, q.len()]`, `rows % 8 == 0`), the exact integer dot
+/// `acc = sum_c w[r, c] * q[c]` sets bit `r` iff `acc >= 0` (0 -> 1, matching
+/// `sign_ste`), packed **LSB-first**: bit `r` is bit `r & 7` of byte `r >> 3`.
+#[must_use]
+pub fn hopfield_pack_sign_bits(w_tern: &[i8], q: &[i16]) -> Vec<u8> {
+    let cols = q.len();
+    assert!(
+        cols > 0 && w_tern.len().is_multiple_of(cols),
+        "sign projection shape"
+    );
+    let rows = w_tern.len() / cols;
+    assert_eq!(rows % 8, 0, "sign projection rows must be byte aligned");
+    let mut out = vec![0u8; rows / 8];
+    for (r, row) in w_tern.chunks_exact(cols).enumerate() {
+        let acc: i32 = row
+            .iter()
+            .zip(q.iter())
+            .map(|(&w, &x)| i32::from(w) * i32::from(x))
+            .sum();
+        if acc >= 0 {
+            out[r >> 3] |= 1 << (r & 7);
+        }
+    }
+    out
+}
+
+/// Exact signed ternary dots `dot[r] = sum_c w[r, c] * x[c]` of a scaled layer
+/// over signed activation-grid inputs (no zero point; the device's u8 zp128
+/// form with `-128 * sum(row)` seeds yields the identical value).
+#[must_use]
+pub fn hopfield_ternary_dots(layer: &TernaryLayer, x: &[i16]) -> Vec<i32> {
+    assert_eq!(x.len(), layer.cols(), "ternary dot fan-in");
+    (0..layer.rows())
+        .map(|row| {
+            layer
+                .row(row)
+                .iter()
+                .zip(x.iter())
+                .map(|(&w, &v)| i32::from(w) * i32::from(v))
+                .sum()
+        })
+        .collect()
+}
+
+/// Canonical Hopfield projection epilogue (W_v and W_o): exact integer
+/// round-half-to-even of `m / 256` with `m = scale_raw * dot`, clamped to the
+/// Int8 activation grid (real value `p * 8 / 127`):
+///
+/// ```text
+/// mag = |dot| * scale_raw;  base = mag >> 8;  rem = mag & 255
+/// p_abs = min(127, base + (rem > 128 || (rem == 128 && base is odd)))
+/// p = dot < 0 ? -p_abs : p_abs
+/// ```
+///
+/// This is exactly `clamp(round_half_even(dot * scale_raw / 256), -127, 127)`
+/// (Python `_exact_int8_proj`) and the LR35902 V/O epilogue
+/// (`lr35902_hopfield_spec.md` section 3). Ties go to the even magnitude in
+/// both signs: at `scale_raw = 128`, `dot = +-1 -> 0`, `+-3 -> +-2`, `+-5 -> +-2`.
+#[must_use]
+pub fn hopfield_scale_to_act(dot: i32, scale_raw: u16) -> i8 {
+    let mag = u64::from(dot.unsigned_abs()) * u64::from(scale_raw);
+    let base = mag >> 8;
+    let rem = mag & 0xFF;
+    let round_up = rem > 128 || (rem == 128 && base & 1 == 1);
+    let p_abs = (base + u64::from(round_up)).min(QMAX as u64) as i8;
+    if dot < 0 { -p_abs } else { p_abs }
+}
+
+/// Result of one Hopfield retrieval over the ring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HopfieldRetrieval {
+    /// Retrieved Int8 vector `[val_dim]` (head-major, `[-127, 127]`).
+    pub r_i8: Vec<i8>,
+    /// Per-head `z_max` (`0` when the ring is empty).
+    pub z_max: Vec<i16>,
+    /// Per-head `den = sum w_i` (`0` when the ring is empty).
+    pub den: Vec<u32>,
+}
+
+/// Exact integer softmax-LUT retrieval (`include_self`, whole window):
+///
+/// ```text
+/// for h, age in 0..valid_len:  slot = (head + L - 1 - age) % L
+///   pop = sum_b popcount(q_h[b] ^ k_h[b]);  s = d_kh - 2*pop
+///   z[age] = m_h * s + rb[h, age]
+/// z_max = max z;  w = EXP_LUT[clamp(z_max - z, 0, 255)]
+/// den = sum w;  acc[j] = sum w * v_h[j]
+/// r[h*d_vh + j] = den > 0 ? clamp(floor((2*acc[j] + den) / (2*den)), -127, 127) : 0
+/// ```
+#[must_use]
+pub fn hopfield_retrieve(
+    ring: &HopfieldRingState,
+    q_bits: &[u8],
+    n_heads: usize,
+    score_mult_u8: &[u8],
+    recency_bias_i8: &[i8],
+    exp_lut_u8: &[u8; HOPFIELD_EXP_LUT_LEN],
+) -> HopfieldRetrieval {
+    let l = ring.cache_len;
+    let kb = ring.key_bytes / n_heads;
+    let d_kh = (kb * 8) as i32;
+    let d_vh = ring.val_dim / n_heads;
+    assert_eq!(q_bits.len(), ring.key_bytes, "packed query width");
+    assert_eq!(score_mult_u8.len(), n_heads, "score multipliers");
+    assert_eq!(recency_bias_i8.len(), n_heads * l, "recency bias table");
+    let mut r_i8 = vec![0i8; ring.val_dim];
+    let mut z_max_out = vec![0i16; n_heads];
+    let mut den_out = vec![0u32; n_heads];
+    let mut z = vec![0i32; ring.valid_len];
+    let mut acc = vec![0i32; d_vh];
+    for h in 0..n_heads {
+        if ring.valid_len == 0 {
+            continue;
+        }
+        let q_h = &q_bits[h * kb..(h + 1) * kb];
+        for (age, z_age) in z.iter_mut().enumerate() {
+            let slot = ring.slot_for_age(age);
+            let k_h = &ring.slot_key(slot)[h * kb..(h + 1) * kb];
+            let pop: i32 = q_h
+                .iter()
+                .zip(k_h.iter())
+                .map(|(&a, &b)| (a ^ b).count_ones() as i32)
+                .sum();
+            let s = d_kh - 2 * pop;
+            *z_age = i32::from(score_mult_u8[h]) * s + i32::from(recency_bias_i8[h * l + age]);
+            debug_assert!(
+                i32::from(i16::MIN) <= *z_age && *z_age <= i32::from(i16::MAX),
+                "z fits i16"
+            );
+        }
+        let z_max = *z.iter().max().expect("valid_len > 0");
+        let mut den: u32 = 0;
+        acc.fill(0);
+        for (age, &z_age) in z.iter().enumerate() {
+            let d = (z_max - z_age).clamp(0, 255) as usize;
+            let w = exp_lut_u8[d];
+            if w == 0 {
+                continue;
+            }
+            den += u32::from(w);
+            let v_h = &ring.slot_value(ring.slot_for_age(age))[h * d_vh..(h + 1) * d_vh];
+            for (a, &v) in acc.iter_mut().zip(v_h.iter()) {
+                *a += i32::from(w) * i32::from(v);
+            }
+        }
+        z_max_out[h] = z_max as i16;
+        den_out[h] = den;
+        if den > 0 {
+            let den2 = 2 * den as i32;
+            for (j, &a) in acc.iter().enumerate() {
+                r_i8[h * d_vh + j] = (2 * a + den as i32).div_euclid(den2).clamp(-127, 127) as i8;
+            }
+        }
+    }
+    HopfieldRetrieval {
+        r_i8,
+        z_max: z_max_out,
+        den: den_out,
+    }
+}
+
+/// Lowered Hopfield read head (identical tables to the checkpoint; kept as a
+/// distinct type so ROM-facing derived data can grow without touching the
+/// export contract).
+#[derive(Debug, Clone)]
+pub struct LoweredHopfieldReader {
+    pub after_block: usize,
+    /// Sign-only query projection `[key_bits, d_model]`.
+    pub w_q: Vec<i8>,
+    /// Output projection `[d_model, val_dim]` with Q8.8 row scales.
+    pub w_o: TernaryLayer,
+    pub score_mult_u8: Vec<u8>,
+    /// `[n_heads, cache_len]` recency bias by age.
+    pub recency_bias_i8: Vec<i8>,
+}
+
+/// Lowered Hopfield memory plus the structural carrier bounds proven at
+/// lowering time.
+#[derive(Debug, Clone)]
+pub struct LoweredHopfield {
+    pub geometry: HopfieldGeometry,
+    pub write_after_block: usize,
+    pub exp_lut_u8: [u8; HOPFIELD_EXP_LUT_LEN],
+    /// Sign-only key projection `[key_bits, d_model]`.
+    pub w_k: Vec<i8>,
+    /// Value projection `[val_dim, d_model]` with Q8.8 row scales.
+    pub w_v: TernaryLayer,
+    pub readers: Vec<LoweredHopfieldReader>,
+    /// `127 * d_kh + 128` (fits i16).
+    pub z_structural_bound: i32,
+    /// `max(EXP_LUT) * cache_len`: per-head `den` bound.
+    pub den_structural_bound: u32,
+    /// `max(EXP_LUT) * 127 * cache_len`: per-lane `|acc|` bound.
+    pub acc_structural_bound: u32,
+}
+
+/// One token's Hopfield write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HopfieldWriteTrace {
+    pub after_block: usize,
+    /// Int8 normed input `q_i8 = int_norm_quant24(x)` (`[d_model]`).
+    pub q: Vec<i16>,
+    /// Packed key bits (`[key_bytes]`).
+    pub k_bits: Vec<u8>,
+    /// Raw W_v dots before the scale epilogue (`[val_dim]`).
+    pub v_dot: Vec<i32>,
+    /// Stored Int8 value (`[val_dim]`).
+    pub v_i8: Vec<i8>,
+    /// Ring slot written.
+    pub slot: usize,
+    /// `valid_len` after the write.
+    pub valid_len_after: usize,
+}
+
+/// One token's Hopfield read at one placement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HopfieldReadTrace {
+    pub after_block: usize,
+    /// Int8 normed input (`[d_model]`).
+    pub q: Vec<i16>,
+    /// Packed query bits (`[key_bytes]`).
+    pub q_bits: Vec<u8>,
+    /// Ring entries visible to this read.
+    pub valid_len: usize,
+    pub retrieval: HopfieldRetrieval,
+    /// Raw W_o dots over `r_i8` (`[d_model]`).
+    pub o_dot: Vec<i32>,
+    /// Output on the Int8 activation grid (`[d_model]`).
+    pub y_act: Vec<i8>,
+    /// Residual before / after the Hopfield residual add (i24 Q19.5).
+    pub x_before: Vec<i32>,
+    pub x_after: Vec<i32>,
+}
+
+/// Hopfield activity of one integer forward pass.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HopfieldForwardTrace {
+    /// The token's write (always `Some` once the forward reaches
+    /// `write_after_block`).
+    pub write: Option<HopfieldWriteTrace>,
+    /// Reads in ascending `after_block` order.
+    pub reads: Vec<HopfieldReadTrace>,
+    /// i24 wrap events in the Hopfield residual adds (expected 0).
+    pub residual_i24_wrap_events: u64,
+}
+
+impl LoweredHopfield {
+    pub fn lower(h: &HopfieldCheckpoint, t: &StateTopology) -> Result<Self, StateModelError> {
+        h.validate(t)?;
+        let g = h.geometry;
+        let lut_max = u32::from(*h.exp_lut_u8.iter().max().expect("256 entries"));
+        let den_structural_bound = lut_max * g.cache_len as u32;
+        let acc_structural_bound = den_structural_bound * QMAX as u32;
+        Ok(Self {
+            geometry: g,
+            write_after_block: h.write_after_block,
+            exp_lut_u8: h.exp_lut_u8,
+            w_k: h.w_k.clone(),
+            w_v: h.w_v.clone(),
+            readers: h
+                .readers
+                .iter()
+                .map(|r| LoweredHopfieldReader {
+                    after_block: r.after_block,
+                    w_q: r.w_q.clone(),
+                    w_o: r.w_o.clone(),
+                    score_mult_u8: r.score_mult_u8.clone(),
+                    recency_bias_i8: r.recency_bias_i8.clone(),
+                })
+                .collect(),
+            z_structural_bound: g.z_structural_bound(),
+            den_structural_bound,
+            acc_structural_bound,
+        })
+    }
+
+    /// A fresh, empty ring sized for this memory.
+    #[must_use]
+    pub fn new_state(&self) -> HopfieldRingState {
+        HopfieldRingState::new(self.geometry)
+    }
+
+    /// The read head placed after `block`, if any.
+    #[must_use]
+    pub fn reader_at(&self, block: usize) -> Option<&LoweredHopfieldReader> {
+        self.readers.iter().find(|r| r.after_block == block)
+    }
+
+    /// True when the slot after `block` writes or reads.
+    #[must_use]
+    pub fn is_active_after(&self, block: usize) -> bool {
+        block == self.write_after_block || self.reader_at(block).is_some()
+    }
+
+    /// Exact write of one token from its Int8 normed input `q`.
+    pub fn write(&self, ring: &mut HopfieldRingState, q: &[i16]) -> HopfieldWriteTrace {
+        ring.assert_geometry(self.geometry);
+        let k_bits = hopfield_pack_sign_bits(&self.w_k, q);
+        let v_dot = hopfield_ternary_dots(&self.w_v, q);
+        let v_i8: Vec<i8> = v_dot
+            .iter()
+            .enumerate()
+            .map(|(row, &dot)| hopfield_scale_to_act(dot, self.w_v.scale_raw(row)))
+            .collect();
+        let slot = ring.push(&k_bits, &v_i8);
+        HopfieldWriteTrace {
+            after_block: self.write_after_block,
+            q: q.to_vec(),
+            k_bits,
+            v_dot,
+            v_i8,
+            slot,
+            valid_len_after: ring.valid_len,
+        }
+    }
+
+    /// Exact read through `reader` from its Int8 normed input `q`. Returns
+    /// `(q_bits, retrieval, o_dot, y_act)`; the caller adds `y_act` to the
+    /// residual through the y residual LUT.
+    #[must_use]
+    pub fn read(
+        &self,
+        reader: &LoweredHopfieldReader,
+        ring: &HopfieldRingState,
+        q: &[i16],
+    ) -> (Vec<u8>, HopfieldRetrieval, Vec<i32>, Vec<i8>) {
+        ring.assert_geometry(self.geometry);
+        let q_bits = hopfield_pack_sign_bits(&reader.w_q, q);
+        let retrieval = hopfield_retrieve(
+            ring,
+            &q_bits,
+            self.geometry.n_heads,
+            &reader.score_mult_u8,
+            &reader.recency_bias_i8,
+            &self.exp_lut_u8,
+        );
+        let r16: Vec<i16> = retrieval.r_i8.iter().map(|&v| i16::from(v)).collect();
+        let o_dot = hopfield_ternary_dots(&reader.w_o, &r16);
+        let y_act = o_dot
+            .iter()
+            .enumerate()
+            .map(|(row, &dot)| hopfield_scale_to_act(dot, reader.w_o.scale_raw(row)))
+            .collect();
+        (q_bits, retrieval, o_dot, y_act)
+    }
+}
+
+fn f32_quantize_act_i8(v: f32) -> i16 {
+    let qmax = QMAX as f32;
+    let clamped = v.clamp(-ACT_RANGE, ACT_RANGE);
+    ((clamped / ACT_RANGE) * qmax)
+        .round_ties_even()
+        .clamp(-qmax, qmax) as i16
+}
+
+/// The trainer's hard-QAT Hopfield slot after FFN block `block` (f32 residual,
+/// exact integer keys/values/retrieval as in `hopfield_mem.py`).
+fn f32_hopfield_slot(
+    h: &HopfieldCheckpoint,
+    block: usize,
+    x: &mut [f32],
+    ring: &mut HopfieldRingState,
+) {
+    let reader = h.readers.iter().find(|r| r.after_block == block);
+    let writes = block == h.write_after_block;
+    if !writes && reader.is_none() {
+        return;
+    }
+    let normed = f32_rms_norm_clip(x);
+    let q: Vec<i16> = normed.iter().map(|&v| f32_quantize_act_i8(v)).collect();
+    if writes {
+        let k_bits = hopfield_pack_sign_bits(&h.w_k, &q);
+        let v_i8: Vec<i8> = hopfield_ternary_dots(&h.w_v, &q)
+            .iter()
+            .enumerate()
+            .map(|(row, &dot)| hopfield_scale_to_act(dot, h.w_v.scale_raw(row)))
+            .collect();
+        ring.push(&k_bits, &v_i8);
+    }
+    if let Some(r) = reader {
+        let q_bits = hopfield_pack_sign_bits(&r.w_q, &q);
+        let retrieval = hopfield_retrieve(
+            ring,
+            &q_bits,
+            h.geometry.n_heads,
+            &r.score_mult_u8,
+            &r.recency_bias_i8,
+            &h.exp_lut_u8,
+        );
+        let step = ACT_RANGE / QMAX as f32;
+        let r_real: Vec<f32> = retrieval
+            .r_i8
+            .iter()
+            .map(|&v| f32::from(v) * step)
+            .collect();
+        let mut y = vec![0.0f32; x.len()];
+        f32_ternary_matvec(&r.w_o, &r_real, &mut y);
+        for (xv, yv) in x.iter_mut().zip(y.iter()) {
+            *xv += f32_act_fake_quant(*yv);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // f32 reference (trainer port)
 // ---------------------------------------------------------------------------
 
@@ -1537,10 +2369,37 @@ pub fn f32_state_forward(ck: &StateCheckpoint, prev: u8, state: &mut [f32]) -> V
 }
 
 /// [`f32_state_forward`] for a full vocabulary id.
+///
+/// # Panics
+/// Panics when the checkpoint carries a Hopfield memory: its ring state must
+/// be threaded through [`f32_state_forward_hopfield_at`].
 #[must_use]
 pub fn f32_state_forward_at(ck: &StateCheckpoint, prev: usize, state: &mut [f32]) -> Vec<f32> {
+    f32_state_forward_hopfield_at(ck, prev, state, None)
+}
+
+/// [`f32_state_forward_at`] with the optional Hopfield KV ring carried across
+/// tokens (`hopfield` must be `Some` iff the checkpoint has a Hopfield block).
+/// The ring holds the exact integer keys/values of the trainer's hard-QAT path,
+/// so the same [`HopfieldRingState`] type serves both evaluators.
+#[must_use]
+pub fn f32_state_forward_hopfield_at(
+    ck: &StateCheckpoint,
+    prev: usize,
+    state: &mut [f32],
+    mut hopfield: Option<&mut HopfieldRingState>,
+) -> Vec<f32> {
     let t = ck.topology();
     assert_eq!(state.len(), t.state_slots, "state width");
+    match (ck.hopfield(), hopfield.as_deref()) {
+        (Some(h), Some(ring)) => ring.assert_geometry(h.geometry),
+        (Some(_), None) => panic!(
+            "checkpoint carries a Hopfield memory: use f32_state_forward_hopfield_at with a \
+             HopfieldRingState"
+        ),
+        (None, Some(_)) => panic!("Hopfield ring passed for a checkpoint without Hopfield memory"),
+        (None, None) => {}
+    }
     let mut x = ck.embedding_row_at(prev).to_vec();
 
     // State block: delta from the normed+act-quantized input, decayed state
@@ -1564,7 +2423,7 @@ pub fn f32_state_forward_at(ck: &StateCheckpoint, prev: usize, state: &mut [f32]
     // The same pre-norm residual FFN stack as the dense export.
     let mut hidden = vec![0.0f32; t.d_ff];
     let mut ffn_delta = vec![0.0f32; t.d_model];
-    for block in ck.blocks() {
+    for (block_idx, block) in ck.blocks().iter().enumerate() {
         let mut normed = f32_rms_norm_clip(&x);
         for v in &mut normed {
             *v = f32_act_fake_quant(*v);
@@ -1600,6 +2459,9 @@ pub fn f32_state_forward_at(ck: &StateCheckpoint, prev: usize, state: &mut [f32]
         f32_ternary_matvec(down, &hidden, &mut ffn_delta);
         for (xv, dv) in x.iter_mut().zip(ffn_delta.iter()) {
             *xv += dv;
+        }
+        if let (Some(h), Some(ring)) = (ck.hopfield(), hopfield.as_deref_mut()) {
+            f32_hopfield_slot(h, block_idx, &mut x, ring);
         }
     }
 
@@ -1729,6 +2591,10 @@ pub struct IntStateLoweredModel {
     /// lowering proves this fits [`DOWN_DELTA_WIDE_BOUND`], which is what
     /// makes the v2 clamp-free i24 delta carrier sound.
     pub down_delta_structural_bound: u64,
+    /// Optional split-head binary-key Hopfield memory
+    /// ([`HOPFIELD_INT_SEMANTICS_VERSION`]). `None` keeps the forward
+    /// byte-identical to `state-int-semantics.v2`.
+    pub hopfield: Option<LoweredHopfield>,
 }
 
 /// Range/overflow observations for the stateful integer evaluator.
@@ -1852,6 +2718,10 @@ pub struct IntStateForwardTrace {
     /// gate but cheap to fill).
     pub topk_heap: Vec<HeapEntry>,
     pub stats: StateForwardStats,
+    /// Hopfield write/read activity (`None` for models without Hopfield
+    /// memory). `block_residuals[b]` is the residual leaving slot `b`, i.e.
+    /// after any Hopfield residual add placed after block `b`.
+    pub hopfield: Option<HopfieldForwardTrace>,
 }
 
 /// One finalized top-k candidate from the paged head: `(logit, id)` in the
@@ -2303,6 +3173,10 @@ impl IntStateLoweredModel {
             down_width,
             down_acc_structural_bound,
             down_delta_structural_bound,
+            hopfield: ck
+                .hopfield()
+                .map(|h| LoweredHopfield::lower(h, &t))
+                .transpose()?,
         })
     }
 
@@ -2394,7 +3268,7 @@ impl IntStateLoweredModel {
         state: &mut [i32],
         probe: Option<&mut DownDeltaProbe>,
     ) -> IntStateForwardTrace {
-        self.forward_at_core(prev, state, probe, None)
+        self.forward_at_core(prev, state, None, probe, None)
     }
 
     /// [`Self::forward_at`] that additionally records, for each MoE block, the
@@ -2410,7 +3284,56 @@ impl IntStateLoweredModel {
         state: &mut [i32],
         route_audit: &mut Vec<(usize, Vec<i32>)>,
     ) -> IntStateForwardTrace {
-        self.forward_at_core(prev, state, None, Some(route_audit))
+        self.forward_at_core(prev, state, None, None, Some(route_audit))
+    }
+
+    /// Fresh empty Hopfield ring for this model (`None` without Hopfield memory).
+    #[must_use]
+    pub fn new_hopfield_state(&self) -> Option<HopfieldRingState> {
+        self.hopfield.as_ref().map(LoweredHopfield::new_state)
+    }
+
+    /// One canonical integer token step carrying both the recurrent `state`
+    /// and the optional Hopfield ring (`Some` iff the model has Hopfield
+    /// memory). For models without Hopfield memory, `step(prev, state, None)`
+    /// is byte-identical to [`Self::forward_at`].
+    #[must_use]
+    pub fn step(
+        &self,
+        prev: usize,
+        state: &mut [i32],
+        hopfield: Option<&mut HopfieldRingState>,
+    ) -> IntStateForwardTrace {
+        self.forward_at_core(prev, state, hopfield, None, None)
+    }
+
+    /// [`Self::step`] with the optional down-delta probe and route audit.
+    #[must_use]
+    pub fn step_instrumented(
+        &self,
+        prev: usize,
+        state: &mut [i32],
+        hopfield: Option<&mut HopfieldRingState>,
+        probe: Option<&mut DownDeltaProbe>,
+        route_audit: Option<&mut Vec<(usize, Vec<i32>)>>,
+    ) -> IntStateForwardTrace {
+        self.forward_at_core(prev, state, hopfield, probe, route_audit)
+    }
+
+    /// Run [`Self::step`] over `tokens` in order, carrying `state` and the
+    /// optional Hopfield ring; returns the last token's trace (`None` for an
+    /// empty prompt).
+    pub fn prefill(
+        &self,
+        tokens: &[usize],
+        state: &mut [i32],
+        mut hopfield: Option<&mut HopfieldRingState>,
+    ) -> Option<IntStateForwardTrace> {
+        let mut last = None;
+        for &tok in tokens {
+            last = Some(self.step(tok, state, hopfield.as_deref_mut()));
+        }
+        last
     }
 
     #[allow(clippy::type_complexity)]
@@ -2418,11 +3341,25 @@ impl IntStateLoweredModel {
         &self,
         prev: usize,
         state: &mut [i32],
+        mut hopfield: Option<&mut HopfieldRingState>,
         mut probe: Option<&mut DownDeltaProbe>,
         mut route_audit: Option<&mut Vec<(usize, Vec<i32>)>>,
     ) -> IntStateForwardTrace {
         let t = self.topology;
         assert_eq!(state.len(), t.state_slots, "state width");
+        match (&self.hopfield, hopfield.as_deref()) {
+            (Some(h), Some(ring)) => ring.assert_geometry(h.geometry),
+            (Some(_), None) => panic!(
+                "model carries a Hopfield memory: call IntStateLoweredModel::step with a \
+                 HopfieldRingState (see new_hopfield_state)"
+            ),
+            (None, Some(_)) => panic!("Hopfield ring passed to a model without Hopfield memory"),
+            (None, None) => {}
+        }
+        let mut hop_trace = self
+            .hopfield
+            .as_ref()
+            .map(|_| HopfieldForwardTrace::default());
         let mut stats = StateForwardStats::new();
 
         let mut x = self.emb_resid_row_at(prev).to_vec();
@@ -2599,6 +3536,13 @@ impl IntStateLoweredModel {
                 x[row] = wrapped;
                 stats.ffn.max_abs_residual = stats.ffn.max_abs_residual.max(x[row].unsigned_abs());
             }
+            if let (Some(hf), Some(ring), Some(ht)) = (
+                self.hopfield.as_ref(),
+                hopfield.as_deref_mut(),
+                hop_trace.as_mut(),
+            ) {
+                self.hopfield_slot(hf, block_idx, ring, &mut x, &mut stats, ht);
+            }
             block_residuals.push(x.clone());
         }
 
@@ -2674,6 +3618,56 @@ impl IntStateLoweredModel {
             argmax_full,
             topk_heap,
             stats,
+            hopfield: hop_trace,
+        }
+    }
+
+    /// The Hopfield slot after FFN block `block`: one shared Int8 norm of the
+    /// post-FFN residual, then the write (if `block == write_after_block`),
+    /// then the read (if a reader sits here) on the SAME `q` — so the
+    /// writer's own head sees the token just written at age 0 — and finally
+    /// the read's residual add through the y residual LUT.
+    fn hopfield_slot(
+        &self,
+        hf: &LoweredHopfield,
+        block: usize,
+        ring: &mut HopfieldRingState,
+        x: &mut [i32],
+        stats: &mut StateForwardStats,
+        trace: &mut HopfieldForwardTrace,
+    ) {
+        if !hf.is_active_after(block) {
+            return;
+        }
+        let q = int_norm_quant24(x, &mut stats.ffn);
+        if block == hf.write_after_block {
+            trace.write = Some(hf.write(ring, &q));
+        }
+        if let Some(reader) = hf.reader_at(block) {
+            let x_before = x.to_vec();
+            let (q_bits, retrieval, o_dot, y_act) = hf.read(reader, ring, &q);
+            for (xv, &p) in x.iter_mut().zip(y_act.iter()) {
+                let delta = i32::from(self.y_resid_lut[(i32::from(p) + QMAX) as usize]);
+                let wide = *xv + delta;
+                let wrapped = wrap_i24(wide);
+                if wrapped != wide {
+                    stats.residual_i24_wrap_events += 1;
+                    trace.residual_i24_wrap_events += 1;
+                }
+                *xv = wrapped;
+                stats.ffn.max_abs_residual = stats.ffn.max_abs_residual.max(xv.unsigned_abs());
+            }
+            trace.reads.push(HopfieldReadTrace {
+                after_block: block,
+                q: q.clone(),
+                q_bits,
+                valid_len: ring.valid_len,
+                retrieval,
+                o_dot,
+                y_act,
+                x_before,
+                x_after: x.to_vec(),
+            });
         }
     }
 }
@@ -2875,6 +3869,95 @@ pub fn synthetic_ternary_norm_moe_state_checkpoint(
         blocks,
     )
     .expect("synthetic ternary_norm MoE checkpoint is valid")
+}
+
+/// Deterministic synthetic Hopfield memory for a `d_model`-wide model:
+/// ~30%-zero ternary `w_k`/`w_q`, scaled `w_v`/`w_o`, per-head score
+/// multipliers in `4..=27`, and a split-head recency bias (head 0 all zero,
+/// head 1 ALiBi-like `-(age / 2)` floor-clamped to i8, remaining heads
+/// pseudo-random in `-32..=31`). The exp LUT is [`hopfield_exp_lut`].
+///
+/// # Panics
+/// Panics if `geometry` is invalid.
+#[must_use]
+pub fn synthetic_hopfield_checkpoint(
+    d_model: usize,
+    geometry: HopfieldGeometry,
+    write_after_block: usize,
+    read_after_blocks: &[usize],
+    seed: u64,
+) -> HopfieldCheckpoint {
+    geometry
+        .validate()
+        .expect("synthetic Hopfield geometry is valid");
+    let mut rng = seed ^ 0x40bf_1e1d_c0ff_ee11;
+    let mut next = move || {
+        rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut trits = |n: usize| -> Vec<i8> {
+        (0..n)
+            .map(|_| match next() % 10 {
+                0..=2 => 0i8,
+                k if k < 7 => 1,
+                _ => -1,
+            })
+            .collect()
+    };
+    let w_k = trits(geometry.key_bits * d_model);
+    let w_v_w = trits(geometry.val_dim * d_model);
+    let mut reader_parts = Vec::with_capacity(read_after_blocks.len());
+    for _ in read_after_blocks {
+        reader_parts.push((
+            trits(geometry.key_bits * d_model),
+            trits(d_model * geometry.val_dim),
+        ));
+    }
+    let w_v_scales: Vec<u16> = (0..geometry.val_dim)
+        .map(|_| (next() % 64 + 16) as u16)
+        .collect();
+    let w_v = TernaryLayer::new(geometry.val_dim, d_model, w_v_w, w_v_scales)
+        .expect("synthetic w_v valid");
+    let readers = read_after_blocks
+        .iter()
+        .zip(reader_parts)
+        .map(|(&after_block, (w_q, w_o_w))| {
+            let w_o_scales: Vec<u16> = (0..d_model).map(|_| (next() % 36 + 4) as u16).collect();
+            let w_o = TernaryLayer::new(d_model, geometry.val_dim, w_o_w, w_o_scales)
+                .expect("synthetic w_o valid");
+            let score_mult_u8: Vec<u8> = (0..geometry.n_heads)
+                .map(|_| (next() % 24 + 4) as u8)
+                .collect();
+            let mut recency_bias_i8 = vec![0i8; geometry.n_heads * geometry.cache_len];
+            for h in 1..geometry.n_heads {
+                for age in 0..geometry.cache_len {
+                    recency_bias_i8[h * geometry.cache_len + age] = if h == 1 {
+                        (-(age as i64) / 2).max(-128) as i8
+                    } else {
+                        ((next() % 64) as i64 - 32) as i8
+                    };
+                }
+            }
+            HopfieldReaderCheckpoint {
+                after_block,
+                w_q,
+                w_o,
+                score_mult_u8,
+                recency_bias_i8,
+            }
+        })
+        .collect();
+    HopfieldCheckpoint {
+        geometry,
+        write_after_block,
+        exp_lut_u8: hopfield_exp_lut(geometry.lut_units),
+        w_k,
+        w_v,
+        readers,
+    }
 }
 
 #[cfg(test)]
@@ -4084,5 +5167,588 @@ mod tests {
             panic!("block 0 must be TernaryNorm");
         };
         assert_eq!(trace.selected_experts[0], r0.route_q(&q0));
+    }
+
+    // -----------------------------------------------------------------------
+    // extended decay raws + split-head binary-key Hopfield memory
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn extended_decay_raws_up_to_255_are_accepted_and_lowered_exactly() {
+        let base = synthetic_state_checkpoint(21);
+        let band = STATE_SLOTS / 4;
+        let decay: Vec<u16> = (0..STATE_SLOTS)
+            .map(|slot| [128u16, 224, 248, 252][slot / band])
+            .collect();
+        let mut decay_255 = decay.clone();
+        decay_255[STATE_SLOTS - 1] = 255;
+        for raws in [decay, decay_255] {
+            let ck = StateCheckpoint::new_blocks(
+                StateTopology::ARM_B,
+                base.embedding.clone(),
+                base.state_in.clone(),
+                base.state_out.clone(),
+                raws.clone(),
+                base.blocks.clone(),
+            )
+            .expect("decay raws <= 255 are accepted (no cap at 240)");
+            let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+            let expected: Vec<u8> = raws.iter().map(|&r| r as u8).collect();
+            assert_eq!(lowered.decay_u8, expected);
+            // Second token exercises the decay multiply on every band.
+            let mut st = lowered.zero_state();
+            let _ = lowered.forward(3, &mut st);
+            let h0 = st.clone();
+            let t = lowered.forward(9, &mut st);
+            for slot in 0..STATE_SLOTS {
+                let raw = i64::from(raws[slot]);
+                let h = i64::from(h0[slot]);
+                let decayed = h.signum() * ((h.abs() * raw + 128) >> 8);
+                let m = i64::from(lowered.state_in.layer.scale_raw(slot))
+                    * i64::from(t.state_in_acc[slot]);
+                assert_eq!(i64::from(st[slot]), decayed + m, "slot {slot} raw {raw}");
+            }
+        }
+    }
+
+    #[test]
+    fn hopfield_exp_lut_matches_the_python_formula() {
+        let lut = hopfield_exp_lut(32);
+        assert_eq!(lut[0], 255);
+        // floor(255 * e^-1 + 0.5) = floor(94.31) = 94
+        assert_eq!(lut[32], 94);
+        assert_eq!(lut[255], 0);
+        assert!(lut.windows(2).all(|w| w[0] >= w[1]), "non-increasing");
+        for (d, &w) in lut.iter().enumerate() {
+            let want = (255.0 * (-(d as f64) / 32.0).exp() + 0.5).floor() as u8;
+            assert_eq!(w, want, "d={d}");
+        }
+    }
+
+    #[test]
+    fn hopfield_scale_to_act_rounds_exact_ties_to_even_in_both_signs() {
+        // Pinned tie vectors (lr35902_hopfield_spec.md section 3): scale 128 is
+        // one half per dot unit, so odd dots land exactly on .5 ties.
+        for (dot, want) in [
+            (1, 0),
+            (-1, 0),
+            (3, 2),
+            (-3, -2),
+            (5, 2),
+            (-5, -2),
+            (7, 4),
+            (-7, -4),
+            (2, 1),
+            (-2, -1),
+            (0, 0),
+        ] {
+            assert_eq!(hopfield_scale_to_act(dot, 128), want, "dot={dot} scale=128");
+        }
+        // Non-tie rounding (rem != 128) is ordinary nearest in both signs.
+        assert_eq!(hopfield_scale_to_act(1, 129), 1); // 0.504 -> 1
+        assert_eq!(hopfield_scale_to_act(-1, 129), -1);
+        assert_eq!(hopfield_scale_to_act(1, 127), 0); // 0.496 -> 0
+        assert_eq!(hopfield_scale_to_act(-1, 127), 0);
+        // Saturation: 127.5 is a tie whose even neighbour 128 still clamps.
+        assert_eq!(hopfield_scale_to_act(255, 128), 127);
+        assert_eq!(hopfield_scale_to_act(-255, 128), -127);
+        assert_eq!(hopfield_scale_to_act(253, 128), 126); // 126.5 -> 126
+        assert_eq!(hopfield_scale_to_act(-253, 128), -126);
+        assert_eq!(hopfield_scale_to_act(24_384, u16::MAX), 127);
+        assert_eq!(hopfield_scale_to_act(-24_384, u16::MAX), -127);
+        assert_eq!(hopfield_scale_to_act(-24_384, 0), 0);
+        // Exhaustive agreement with the trainer's f64 round-half-even rule.
+        for dot in -600..=600 {
+            for scale in [0u16, 1, 7, 64, 127, 128, 129, 200, 255, 256, 384, 1000] {
+                let want = (f64::from(dot) * f64::from(scale) / 256.0)
+                    .round_ties_even()
+                    .clamp(-127.0, 127.0);
+                assert_eq!(
+                    f64::from(hopfield_scale_to_act(dot, scale)),
+                    want,
+                    "dot={dot} scale={scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hopfield_sign_bits_pack_lsb_first_and_zero_dot_sets_the_bit() {
+        // 16 rows x 2 cols, q = [3, -3].
+        // row r: w = [1, 0] -> +3 (1); [0, 1] -> -3 (0); [1, 1] -> 0 (1: >= 0).
+        let pattern: [[i8; 2]; 3] = [[1, 0], [0, 1], [1, 1]];
+        let mut w = Vec::new();
+        let mut expect_bits = Vec::new();
+        for r in 0..16 {
+            let row = pattern[r % 3];
+            w.extend_from_slice(&row);
+            let acc = i32::from(row[0]) * 3 + i32::from(row[1]) * -3;
+            expect_bits.push(acc >= 0);
+        }
+        let packed = hopfield_pack_sign_bits(&w, &[3, -3]);
+        assert_eq!(packed.len(), 2);
+        for (r, &bit) in expect_bits.iter().enumerate() {
+            assert_eq!((packed[r >> 3] >> (r & 7)) & 1 == 1, bit, "row {r}");
+        }
+        // rows 0,2,3,5,6,8,9,11,12,14,15 set; LSB-first byte 0 = 0b0110_1101.
+        assert_eq!(packed[0], 0b0110_1101);
+        assert_eq!(packed[1], 0b1101_1011);
+    }
+
+    fn one_head_ring(values: &[i8]) -> HopfieldRingState {
+        let g = HopfieldGeometry {
+            cache_len: 4,
+            key_bits: 8,
+            val_dim: 1,
+            n_heads: 1,
+            lut_units: 32,
+        };
+        let mut ring = HopfieldRingState::new(g);
+        for &v in values {
+            ring.push(&[0xA5], &[v]);
+        }
+        ring
+    }
+
+    #[test]
+    fn hopfield_retrieval_rounds_half_up_with_floor_division_on_negatives() {
+        let lut = hopfield_exp_lut(32);
+        let read = |values: &[i8]| {
+            let ring = one_head_ring(values);
+            // m = 0, rb = 0: every visible slot gets w = EXP_LUT[0] = 255.
+            hopfield_retrieve(&ring, &[0xA5], 1, &[0], &[0; 4], &lut)
+        };
+        // mean -2/3: floor((-1020 + 765) / 1530) = floor(-0.1667) = -1
+        // (truncation toward zero would give 0).
+        let r = read(&[-1, -1, 0]);
+        assert_eq!(r.r_i8, vec![-1]);
+        assert_eq!(r.den, vec![765]);
+        // mean -1/2 rounds half UP to 0; mean +1/2 rounds to +1.
+        assert_eq!(read(&[-1, 0]).r_i8, vec![0]);
+        assert_eq!(read(&[1, 0]).r_i8, vec![1]);
+        // mean -3/2 -> -1; mean -5/2 -> -2.
+        assert_eq!(read(&[-1, -2]).r_i8, vec![-1]);
+        assert_eq!(read(&[-2, -3]).r_i8, vec![-2]);
+        // empty ring -> zeros, den 0.
+        let empty = read(&[]);
+        assert_eq!(empty.r_i8, vec![0]);
+        assert_eq!(empty.den, vec![0]);
+        // a fifth push wraps: the window is the last 4 values only.
+        assert_eq!(read(&[-127, 5, 5, 5, 5]).r_i8, vec![5]);
+    }
+
+    /// Independent unpacked reference: +-1 keys/queries as i8 vectors, the
+    /// full write history as a Vec, `s = sum q*k` per head, f64 floor.
+    struct NaiveHopfield {
+        geometry: HopfieldGeometry,
+        keys: Vec<Vec<i8>>,
+        values: Vec<Vec<i8>>,
+    }
+
+    impl NaiveHopfield {
+        fn unpack(bits: &[u8], n: usize) -> Vec<i8> {
+            (0..n)
+                .map(|r| {
+                    if (bits[r / 8] >> (r % 8)) & 1 == 1 {
+                        1
+                    } else {
+                        -1
+                    }
+                })
+                .collect()
+        }
+
+        fn read(&self, q_bits: &[u8], m: &[u8], rb: &[i8], lut: &[u8; 256]) -> Vec<i8> {
+            let g = self.geometry;
+            let q = Self::unpack(q_bits, g.key_bits);
+            let (dk, dv, l) = (g.d_kh(), g.d_vh(), g.cache_len);
+            let window = self.keys.len().min(l);
+            let mut out = vec![0i8; g.val_dim];
+            for h in 0..g.n_heads {
+                let mut zs = Vec::new();
+                for age in 0..window {
+                    let idx = self.keys.len() - 1 - age;
+                    let s: i64 = (0..dk)
+                        .map(|d| i64::from(q[h * dk + d]) * i64::from(self.keys[idx][h * dk + d]))
+                        .sum();
+                    zs.push((i64::from(m[h]) * s + i64::from(rb[h * l + age]), idx));
+                }
+                let Some(z_max) = zs.iter().map(|z| z.0).max() else {
+                    continue;
+                };
+                let mut den = 0i64;
+                let mut acc = vec![0i64; dv];
+                for &(z, idx) in &zs {
+                    let w = i64::from(lut[(z_max - z).min(255) as usize]);
+                    den += w;
+                    let v_h = &self.values[idx][h * dv..(h + 1) * dv];
+                    for (a, &v) in acc.iter_mut().zip(v_h) {
+                        *a += w * i64::from(v);
+                    }
+                }
+                if den > 0 {
+                    for j in 0..dv {
+                        let r = ((2 * acc[j] + den) as f64 / (2 * den) as f64).floor();
+                        out[h * dv + j] = r.clamp(-127.0, 127.0) as i8;
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn hopfield_packed_retrieval_matches_naive_unpacked_reference_across_wraparound() {
+        let g = HopfieldGeometry {
+            cache_len: 8,
+            key_bits: 64,
+            val_dim: 16,
+            n_heads: 4,
+            lut_units: 32,
+        };
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for (lut, m_hi) in [(hopfield_exp_lut(32), 6u64), (hopfield_exp_lut(4), 40u64)] {
+            let mut ring = HopfieldRingState::new(g);
+            let mut naive = NaiveHopfield {
+                geometry: g,
+                keys: Vec::new(),
+                values: Vec::new(),
+            };
+            // split-head: head 0 zero bias, others random.
+            let mut rb = vec![0i8; g.n_heads * g.cache_len];
+            for v in rb.iter_mut().skip(g.cache_len) {
+                *v = (next() % 256) as u8 as i8;
+            }
+            let m: Vec<u8> = (0..g.n_heads).map(|_| (next() % m_hi) as u8).collect();
+            for t in 0..30usize {
+                let k: Vec<u8> = (0..g.key_bytes()).map(|_| next() as u8).collect();
+                let v: Vec<i8> = (0..g.val_dim)
+                    .map(|_| ((next() % 255) as i32 - 127) as i8)
+                    .collect();
+                let slot = ring.push(&k, &v);
+                assert_eq!(slot, t % g.cache_len);
+                assert_eq!(ring.head, (t + 1) % g.cache_len);
+                assert_eq!(ring.valid_len, (t + 1).min(g.cache_len));
+                naive.keys.push(NaiveHopfield::unpack(&k, g.key_bits));
+                naive.values.push(v);
+                for _ in 0..3 {
+                    let q: Vec<u8> = (0..g.key_bytes()).map(|_| next() as u8).collect();
+                    let got = hopfield_retrieve(&ring, &q, g.n_heads, &m, &rb, &lut);
+                    assert_eq!(got.r_i8, naive.read(&q, &m, &rb, &lut), "t={t}");
+                }
+                // Reading with the just-written key as query: head scores peak.
+                let got = hopfield_retrieve(&ring, &k, g.n_heads, &m, &rb, &lut);
+                assert_eq!(got.r_i8, naive.read(&k, &m, &rb, &lut), "self-read t={t}");
+            }
+        }
+    }
+
+    fn hopfield_test_topology() -> StateTopology {
+        StateTopology {
+            d_model: 48,
+            d_ff: 96,
+            n_blocks: 5,
+            state_slots: 48,
+            vocab: 64,
+            n_experts: 4,
+            logit_paging: LogitPaging::SinglePage,
+        }
+    }
+
+    const HOPFIELD_TEST_GEOMETRY: HopfieldGeometry = HopfieldGeometry {
+        cache_len: 8,
+        key_bits: 64,
+        val_dim: 16,
+        n_heads: 4,
+        lut_units: 32,
+    };
+
+    fn hopfield_test_checkpoint(seed: u64) -> StateCheckpoint {
+        let topo = hopfield_test_topology();
+        let base = synthetic_ternary_norm_moe_state_checkpoint(topo, seed);
+        let band = topo.state_slots / 4;
+        let decay: Vec<u16> = (0..topo.state_slots)
+            .map(|s| [128u16, 224, 248, 252][(s / band).min(3)])
+            .collect();
+        let base = StateCheckpoint::new_moe(
+            topo,
+            base.embedding.clone(),
+            base.state_in.clone(),
+            base.state_out.clone(),
+            decay,
+            base.blocks.clone(),
+        )
+        .expect("extended-decay 5-block MoE checkpoint");
+        let h =
+            synthetic_hopfield_checkpoint(topo.d_model, HOPFIELD_TEST_GEOMETRY, 2, &[2, 4], seed);
+        base.with_hopfield(h).expect("hopfield attaches")
+    }
+
+    #[test]
+    fn hopfield_first_token_reads_back_its_own_value_at_age_zero_on_both_reads() {
+        let ck = hopfield_test_checkpoint(5);
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        let mut st = lowered.zero_state();
+        let mut ring = lowered.new_hopfield_state().expect("hopfield model");
+        let t = lowered.step(7, &mut st, Some(&mut ring));
+        let ht = t.hopfield.as_ref().expect("hopfield trace");
+        let w = ht.write.as_ref().expect("write");
+        assert_eq!(w.after_block, 2);
+        assert_eq!((w.slot, w.valid_len_after), (0, 1));
+        assert_eq!(ht.reads.len(), 2);
+        let (r2, r4) = (&ht.reads[0], &ht.reads[1]);
+        assert_eq!((r2.after_block, r4.after_block), (2, 4));
+        // block-2 read uses the SAME q as the write (include_self).
+        assert_eq!(r2.q, w.q);
+        // single visible entry: den = EXP_LUT[0] per head, r == v exactly.
+        for r in [r2, r4] {
+            assert_eq!(r.valid_len, 1);
+            assert_eq!(r.retrieval.den, vec![255u32; 4]);
+            assert_eq!(r.retrieval.r_i8, w.v_i8);
+        }
+        // block 4's read reads a FRESH norm of the post-block-4 residual.
+        let mut s = IntForwardStats::new();
+        assert_eq!(r4.q, int_norm_quant24(&r4.x_before, &mut s));
+        // residual bookkeeping: x_after = wrap(x_before + y_resid_lut[y+127]).
+        for r in [r2, r4] {
+            for ((&xb, &xa), &p) in r.x_before.iter().zip(&r.x_after).zip(&r.y_act) {
+                let d = i32::from(lowered.y_resid_lut[(i32::from(p) + QMAX) as usize]);
+                assert_eq!(xa, wrap_i24(xb + d));
+            }
+            assert_eq!(r.x_after, t.block_residuals[r.after_block]);
+        }
+        // the write's value is the pinned W_v epilogue on the exact dot.
+        let hf = lowered.hopfield.as_ref().expect("lowered hopfield");
+        for (row, (&dot, &v)) in w.v_dot.iter().zip(&w.v_i8).enumerate() {
+            let m = f64::from(hf.w_v.scale_raw(row)) * f64::from(dot);
+            let p = (m / 256.0).round_ties_even().clamp(-127.0, 127.0);
+            assert_eq!(f64::from(v), p);
+        }
+        assert!(ht.reads.iter().any(|r| r.y_act.iter().any(|&y| y != 0)));
+    }
+
+    #[test]
+    fn hopfield_int_forward_wraps_the_ring_and_matches_independent_replay() {
+        let ck = hopfield_test_checkpoint(9);
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        let hf = lowered.hopfield.as_ref().expect("hopfield").clone();
+        let mut st = lowered.zero_state();
+        let mut ring = lowered.new_hopfield_state().expect("ring");
+        let mut naive = NaiveHopfield {
+            geometry: HOPFIELD_TEST_GEOMETRY,
+            keys: Vec::new(),
+            values: Vec::new(),
+        };
+        let mut tok = 1usize;
+        let n = 21usize;
+        let mut tokens = Vec::new();
+        for i in 0..n {
+            tokens.push(tok);
+            let t = lowered.step(tok, &mut st, Some(&mut ring));
+            let ht = t.hopfield.as_ref().expect("trace");
+            let w = ht.write.as_ref().expect("write");
+            assert_eq!(w.slot, i % 8);
+            assert_eq!(w.valid_len_after, (i + 1).min(8));
+            assert_eq!(w.k_bits, hopfield_pack_sign_bits(&hf.w_k, &w.q));
+            naive.keys.push(NaiveHopfield::unpack(&w.k_bits, 64));
+            naive.values.push(w.v_i8.clone());
+            for (r, reader) in ht.reads.iter().zip(&hf.readers) {
+                assert_eq!(r.q_bits, hopfield_pack_sign_bits(&reader.w_q, &r.q));
+                assert_eq!(
+                    r.retrieval.r_i8,
+                    naive.read(
+                        &r.q_bits,
+                        &reader.score_mult_u8,
+                        &reader.recency_bias_i8,
+                        &hf.exp_lut_u8
+                    ),
+                    "token {i} read after block {}",
+                    r.after_block
+                );
+            }
+            tok = t.argmax_full;
+        }
+        assert_eq!(ring.head, n % 8);
+        assert_eq!(ring.valid_len, 8);
+
+        // prefill == stepping, and is deterministic.
+        let mut st2 = lowered.zero_state();
+        let mut ring2 = lowered.new_hopfield_state().expect("ring");
+        let last = lowered
+            .prefill(&tokens, &mut st2, Some(&mut ring2))
+            .expect("non-empty");
+        assert_eq!(st2, st);
+        assert_eq!(ring2, ring);
+        assert_eq!(last.argmax_full, tok);
+
+        // the memory measurably changes the model: same weights minus Hopfield.
+        let plain = IntStateLoweredModel {
+            hopfield: None,
+            ..lowered.clone()
+        };
+        let mut st3 = plain.zero_state();
+        let mut differs = false;
+        let mut st4 = lowered.zero_state();
+        let mut ring4 = lowered.new_hopfield_state().expect("ring");
+        for &tk in &tokens {
+            let a = plain.forward_at(tk, &mut st3);
+            let b = lowered.step(tk, &mut st4, Some(&mut ring4));
+            differs |= a.logits != b.logits;
+        }
+        assert!(differs, "Hopfield reads must change the logits");
+    }
+
+    #[test]
+    fn hopfield_f32_and_int_forwards_mostly_agree_on_a_multi_token_sequence() {
+        // Not a strict gate (the int path rounds the residual/norm); catches
+        // gross porting errors in placement, packing, and scaling.
+        let ck = hopfield_test_checkpoint(13);
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        let topo = ck.topology();
+        let mut fs = vec![0.0f32; topo.state_slots];
+        let mut is = lowered.zero_state();
+        let mut f_ring = ck.hopfield().expect("hopfield").new_state();
+        let mut i_ring = lowered.new_hopfield_state().expect("ring");
+        let n = 48usize;
+        let mut agree = 0usize;
+        let mut tok = 3usize;
+        for _ in 0..n {
+            let fl = f32_state_forward_hopfield_at(&ck, tok, &mut fs, Some(&mut f_ring));
+            let it = lowered.step(tok, &mut is, Some(&mut i_ring));
+            let f_arg = fl
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.partial_cmp(b.1).expect("finite"))
+                .map(|(i, _)| i)
+                .expect("nonempty");
+            agree += usize::from(f_arg == it.argmax_full);
+            tok = it.argmax_full;
+        }
+        assert_eq!(
+            (f_ring.head, f_ring.valid_len),
+            (i_ring.head, i_ring.valid_len)
+        );
+        let total_bits = f_ring.keys.len() * 8;
+        let same_bits: u32 = f_ring
+            .keys
+            .iter()
+            .zip(&i_ring.keys)
+            .map(|(a, b)| 8 - (a ^ b).count_ones())
+            .sum();
+        assert!(
+            same_bits as usize * 4 >= total_bits * 3,
+            "f32/int key-bit agreement too low: {same_bits}/{total_bits}"
+        );
+        let close_vals = f_ring
+            .values
+            .iter()
+            .zip(&i_ring.values)
+            .filter(|(a, b)| (i16::from(**a) - i16::from(**b)).abs() <= 8)
+            .count();
+        assert!(
+            close_vals * 4 >= f_ring.values.len() * 3,
+            "f32/int value agreement too low: {close_vals}/{}",
+            f_ring.values.len()
+        );
+        eprintln!(
+            "hopfield f32/int: argmax {agree}/{n}, key bits {same_bits}/{total_bits}, \
+             values within 8: {close_vals}/{}",
+            f_ring.values.len()
+        );
+        assert!(
+            agree * 2 >= n,
+            "int/f32 argmax agreement suspiciously low with Hopfield memory: {agree}/{n}"
+        );
+    }
+
+    #[test]
+    fn step_api_is_byte_identical_to_forward_at_without_hopfield() {
+        let ck = synthetic_ternary_norm_moe_state_checkpoint(hopfield_test_topology(), 4);
+        assert!(ck.hopfield().is_none());
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        assert!(lowered.hopfield.is_none());
+        assert!(lowered.new_hopfield_state().is_none());
+        let mut a = lowered.zero_state();
+        let mut b = lowered.zero_state();
+        let mut fs_a = vec![0.0f32; 48];
+        let mut fs_b = vec![0.0f32; 48];
+        for tok in [1usize, 5, 9, 33, 2] {
+            let ta = lowered.forward_at(tok, &mut a);
+            let tb = lowered.step(tok, &mut b, None);
+            assert_eq!(ta.logits, tb.logits);
+            assert_eq!(ta.block_residuals, tb.block_residuals);
+            assert!(tb.hopfield.is_none());
+            assert_eq!(
+                f32_state_forward_at(&ck, tok, &mut fs_a),
+                f32_state_forward_hopfield_at(&ck, tok, &mut fs_b, None)
+            );
+        }
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    #[should_panic(expected = "Hopfield memory")]
+    fn forward_without_a_ring_on_a_hopfield_model_fails_loud() {
+        let ck = hopfield_test_checkpoint(2);
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        let mut st = lowered.zero_state();
+        let _ = lowered.forward_at(1, &mut st);
+    }
+
+    #[test]
+    fn hopfield_validation_rejects_bad_geometry_placement_and_tables() {
+        let topo = hopfield_test_topology();
+        let base = synthetic_ternary_norm_moe_state_checkpoint(topo, 6);
+        let good = synthetic_hopfield_checkpoint(48, HOPFIELD_TEST_GEOMETRY, 2, &[2, 4], 6);
+        assert!(base.clone().with_hopfield(good.clone()).is_ok());
+        let reject = |h: HopfieldCheckpoint, why: &str| {
+            assert!(
+                matches!(
+                    base.clone().with_hopfield(h),
+                    Err(StateModelError::Hopfield { .. })
+                ),
+                "{why} must be rejected"
+            );
+        };
+        let mut h = good.clone();
+        h.write_after_block = 5;
+        reject(h, "write after a missing block");
+        let mut h = good.clone();
+        h.readers[0].after_block = 1;
+        reject(h, "reader before the writer");
+        let mut h = good.clone();
+        h.readers[1].after_block = 2;
+        reject(h, "duplicate reader placement");
+        let mut h = good.clone();
+        h.readers[1].after_block = 5;
+        reject(h, "reader after a missing block");
+        let mut h = good.clone();
+        h.readers[0].score_mult_u8[3] = 128;
+        reject(h, "score multiplier > 127");
+        let mut h = good.clone();
+        h.w_k[7] = 2;
+        reject(h, "non-ternary w_k");
+        let mut h = good.clone();
+        h.readers[1].w_q[0] = -2;
+        reject(h, "non-ternary w_q");
+        let mut h = good.clone();
+        h.readers[0].recency_bias_i8.pop();
+        reject(h, "short recency bias");
+        let mut h = good.clone();
+        h.readers[0].score_mult_u8.pop();
+        reject(h, "short score multipliers");
+        let mut h = good.clone();
+        h.geometry.n_heads = 8;
+        h.geometry.key_bits = 96; // 96 bits / 8 heads = 12: not byte aligned
+        reject(h, "unaligned per-head key bits");
+        let mut h = good;
+        h.w_v = TernaryLayer::new(16, 47, vec![0; 16 * 47], vec![1; 16]).expect("layer");
+        reject(h, "w_v fan-in mismatch");
     }
 }

@@ -28,6 +28,10 @@ router tensors per block so the Rust side can reproduce dispatch exactly.
   * ``blocks.{b}.experts.{e}.up``       -> ``block{b}_expert{e}_up``
   * ``blocks.{b}.experts.{e}.down``     -> ``block{b}_expert{e}_down``
   * ``blocks.{b}.router.input_projection`` -> ``block{b}_router_input_projection`` (+ input_bias, expert_projection, expert_bias)
+  * optional ``hopfield.*`` (only when the hardened manifest has a ``"hopfield"``
+    section) -> ``hopfield_writer_*`` / ``hopfield_r{r}_*`` plus a pinned
+    ``"hopfield"`` object in the bridged manifest; see ``_emit_hopfield``.
+    Exports without that section bridge byte-identically to before.
 
 The bridge is pure numpy + stdlib (no MLX / no GPU), so it can run alongside a
 live training job without touching the Metal device.
@@ -140,6 +144,146 @@ def _u16_le_bytes(arr: np.ndarray) -> bytes:
     if np.any(a < 0) or np.any(a > 0xFFFF):
         raise ValueError("Q8.8 raw scale out of u16 range")
     return a.astype("<u2").tobytes()
+
+
+def _strict_i8_bytes(arr: np.ndarray, name: str) -> bytes:
+    """Strict int8 serializer for non-ternary int8 tables (e.g. recency bias):
+    validates the on-disk I8 dtype BEFORE any cast."""
+    if arr.dtype != np.dtype("i1"):
+        raise ValueError(f"{name}: expected safetensors I8 (int8) dtype, got {arr.dtype}")
+    return np.ascontiguousarray(arr).tobytes()
+
+
+def _u8_list(values, name: str, length: int, hi: int = 255) -> list[int]:
+    """Validate a manifest integer table (u8 range ``[0, hi]``, exact length)."""
+    if not isinstance(values, list) or len(values) != length:
+        raise ValueError(f"hopfield.{name} must be a list of {length} ints")
+    out: list[int] = []
+    for v in values:
+        if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= hi:
+            raise ValueError(f"hopfield.{name} entries must be ints in [0, {hi}], got {v!r}")
+        out.append(v)
+    return out
+
+
+def _emit_hopfield(
+    out: Path,
+    index: list[dict],
+    tensors: dict[str, np.ndarray],
+    hop: dict,
+    d_model: int,
+    n_blocks: int,
+) -> dict:
+    """Emit the Binary-Key Hopfield SRAM-cache tensors and return the pinned
+    bridged ``hopfield`` manifest object.
+
+    Hardened source keys (``gbllm_student_hardened.v1`` + ``hopfield`` section):
+      * ``hopfield.writer.w_k.w_tern``            I8  [key_bits, d_model]
+      * ``hopfield.writer.w_v.{w_tern,scale_raw}`` I8 [val_dim, d_model] / U16 [val_dim]
+      * ``hopfield.readers.{r}.w_q.w_tern``        I8  [key_bits, d_model]
+      * ``hopfield.readers.{r}.w_o.{w_tern,scale_raw}`` I8 [d_model, val_dim] / U16 [d_model]
+      * ``hopfield.readers.{r}.recency_bias_i8``   I8  [n_heads, cache_len]
+    Key/query projections carry no scale: the deployed key bit is
+    ``sum_i W_tern[r,i] * q_int8[i] >= 0`` (positive row scales cancel).
+    """
+    ints = {}
+    for key in ("cache_len", "key_bits", "val_dim", "n_heads", "lut_units", "write_after_block"):
+        v = hop.get(key)
+        if not isinstance(v, int) or isinstance(v, bool):
+            raise ValueError(f"hopfield.{key} must be an int, got {v!r}")
+        ints[key] = v
+    cache_len, key_bits, val_dim = ints["cache_len"], ints["key_bits"], ints["val_dim"]
+    n_heads, write_after = ints["n_heads"], ints["write_after_block"]
+    if min(cache_len, key_bits, val_dim, n_heads, ints["lut_units"]) < 1:
+        raise ValueError("hopfield geometry must be positive")
+    if key_bits % n_heads or val_dim % n_heads or (key_bits // n_heads) % 8:
+        raise ValueError("hopfield key_bits/val_dim must split into byte-aligned heads")
+    read_after = hop.get("read_after_blocks")
+    readers_src = hop.get("readers")
+    if (
+        not isinstance(read_after, list)
+        or not read_after
+        or not all(isinstance(b, int) and not isinstance(b, bool) for b in read_after)
+    ):
+        raise ValueError(f"hopfield.read_after_blocks must be a non-empty int list, got {read_after!r}")
+    if not 0 <= write_after < n_blocks or any(
+        not write_after <= b < n_blocks for b in read_after
+    ):
+        raise ValueError("hopfield read/write placements must lie in [write_after_block, n_blocks)")
+    if not isinstance(readers_src, list) or len(readers_src) != len(read_after):
+        raise ValueError("hopfield.readers must have one entry per read_after_blocks")
+    exp_lut = _u8_list(hop.get("exp_lut_u8"), "exp_lut_u8", 256)
+
+    def tensor(key: str, shape: list[int]) -> np.ndarray:
+        if key not in tensors:
+            raise ValueError(f"hopfield export missing {key}")
+        arr = tensors[key]
+        if list(arr.shape) != shape:
+            raise ValueError(f"{key} shape {list(arr.shape)} != {shape}")
+        return arr
+
+    def emit_tern(key: str, rust_name: str, role: str, shape: list[int]) -> None:
+        _write_tensor(
+            out, index, rust_name, f"tensors/{rust_name}.i8.bin", role,
+            "i8 (values in {-1,0,1})", shape, _strict_ternary_i8_bytes(tensor(key, shape), key),
+        )
+
+    def emit_scale(key: str, rust_name: str, role: str, rows: int) -> None:
+        _write_tensor(
+            out, index, rust_name, f"tensors/{rust_name}.q8_8_u16le.bin", role,
+            "u16_le (Q8.8; f32 = raw/256)", [rows], _u16_le_bytes(tensor(key, [rows])),
+        )
+
+    emit_tern("hopfield.writer.w_k.w_tern", "hopfield_writer_w_k",
+              "hopfield_binary_key_projection_ternary_weights", [key_bits, d_model])
+    emit_tern("hopfield.writer.w_v.w_tern", "hopfield_writer_w_v",
+              "hopfield_value_projection_ternary_weights", [val_dim, d_model])
+    emit_scale("hopfield.writer.w_v.scale_raw", "hopfield_writer_w_v_scale",
+               "hopfield_value_projection_per_output_row_scale", val_dim)
+    readers: list[dict] = []
+    for r, (blk, rsrc) in enumerate(zip(read_after, readers_src)):
+        if not isinstance(rsrc, dict) or rsrc.get("after_block") != blk:
+            raise ValueError(f"hopfield.readers[{r}].after_block must equal read_after_blocks[{r}]={blk}")
+        score_mult = _u8_list(rsrc.get("score_mult_u8"), f"readers[{r}].score_mult_u8", n_heads, 127)
+        base = f"hopfield.readers.{r}"
+        rb_key = f"{base}.recency_bias_i8"
+        emit_tern(f"{base}.w_q.w_tern", f"hopfield_r{r}_w_q",
+                  "hopfield_binary_query_projection_ternary_weights", [key_bits, d_model])
+        emit_tern(f"{base}.w_o.w_tern", f"hopfield_r{r}_w_o",
+                  "hopfield_output_projection_ternary_weights", [d_model, val_dim])
+        emit_scale(f"{base}.w_o.scale_raw", f"hopfield_r{r}_w_o_scale",
+                   "hopfield_output_projection_per_output_row_scale", d_model)
+        _write_tensor(
+            out, index, f"hopfield_r{r}_recency_bias", f"tensors/hopfield_r{r}_recency_bias.i8.bin",
+            "hopfield_recency_bias_by_head_and_age", "i8 (LUT units)", [n_heads, cache_len],
+            _strict_i8_bytes(tensor(rb_key, [n_heads, cache_len]), rb_key),
+        )
+        readers.append(
+            {
+                "after_block": blk,
+                "w_q": f"hopfield_r{r}_w_q",
+                "w_o": f"hopfield_r{r}_w_o",
+                "w_o_scale": f"hopfield_r{r}_w_o_scale",
+                "score_mult_u8": score_mult,
+                "recency_bias_i8": f"hopfield_r{r}_recency_bias",
+            }
+        )
+    return {
+        "cache_len": cache_len,
+        "key_bits": key_bits,
+        "val_dim": val_dim,
+        "n_heads": n_heads,
+        "lut_units": ints["lut_units"],
+        "write_after_block": write_after,
+        "read_after_blocks": list(read_after),
+        "exp_lut_u8": exp_lut,
+        "writer": {
+            "w_k": "hopfield_writer_w_k",
+            "w_v": "hopfield_writer_w_v",
+            "w_v_scale": "hopfield_writer_w_v_scale",
+        },
+        "readers": readers,
+    }
 
 
 def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
@@ -328,6 +472,11 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
                 }
             )
 
+    # Optional Binary-Key Hopfield SRAM cache (absent -> output unchanged).
+    hopfield_doc = None
+    if "hopfield" in man:
+        hopfield_doc = _emit_hopfield(out, index, tensors, man["hopfield"], d_model, n_blocks)
+
     schema = BRIDGE_SCHEMA_MOE if is_moe else BRIDGE_SCHEMA_DENSE
     family = (
         "linear_state_multi_timescale_then_top1_moe_ffn"
@@ -395,5 +544,7 @@ def bridge_hardened_export(src_dir: str | Path, out_dir: str | Path) -> Path:
         "layers": layers,
         "tensors": index,
     }
+    if hopfield_doc is not None:
+        manifest["hopfield"] = hopfield_doc
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return out

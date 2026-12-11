@@ -95,9 +95,10 @@ pub fn subword_host_generate(
     assert!(!prompt_ids.is_empty(), "demo ignores empty prompts");
     let mut rng = XorShift16::new(rng_seed);
     let mut state = lowered.zero_state();
+    let mut ring = lowered.new_hopfield_state();
     let mut trace = None;
     for &id in prompt_ids {
-        trace = Some(lowered.forward_at(usize::from(id), &mut state));
+        trace = Some(lowered.step(usize::from(id), &mut state, ring.as_mut()));
     }
     let mut trace = trace.expect("prompt is nonempty");
     let mut sequence = Vec::new();
@@ -126,7 +127,7 @@ pub fn subword_host_generate(
         if sequence.len() >= usize::from(n_cap) || cell >= usize::from(TRANSCRIPT_CELLS) {
             break;
         }
-        trace = lowered.forward_at(pick, &mut state);
+        trace = lowered.step(pick, &mut state, ring.as_mut());
     }
     sequence
 }

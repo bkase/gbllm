@@ -10,14 +10,31 @@ use std::path::{Path, PathBuf};
 use gbf_foundation::sha256;
 use gbf_kernel::model_ref::TernaryLayer;
 use gbf_kernel::state_model_ref::{
-    BlockFfn, LogitPaging, LowRankRouter, StateCheckpoint, StateMoeRouter, StateTopology,
-    TernaryNormRouter,
+    BlockFfn, HOPFIELD_EXP_LUT_LEN, HopfieldCheckpoint, HopfieldGeometry, HopfieldReaderCheckpoint,
+    LogitPaging, LowRankRouter, StateCheckpoint, StateMoeRouter, StateTopology, TernaryNormRouter,
 };
 
 /// Dense recurrent checkpoint schema emitted by the hardened-export bridge.
 pub const DENSE_STATE_CHECKPOINT_SCHEMA: &str = "f_s5_state_checkpoint_export.v1";
 /// Top-1 MoE recurrent checkpoint schema emitted by the S8 bridge.
 pub const MOE_STATE_CHECKPOINT_SCHEMA: &str = "f_s8_moe_state_checkpoint_export.v2";
+
+/// Keys accepted inside the optional top-level `"hopfield"` manifest block
+/// (either schema). Exports without the block import exactly as before.
+const HOPFIELD_MANIFEST_KEYS: [&str; 12] = [
+    "cache_len",
+    "key_bits",
+    "val_dim",
+    "n_heads",
+    "lut_units",
+    "write_after_block",
+    "read_after_blocks",
+    "exp_lut_u8",
+    "writer",
+    "readers",
+    "retrieval",
+    "include_self",
+];
 
 /// Loaded stateful checkpoint plus verified provenance facts.
 #[derive(Debug)]
@@ -441,6 +458,17 @@ pub fn import_state_checkpoint(
             .map_err(|e| StateCheckpointImportError::Model(e.to_string()))?
     };
 
+    // Optional split-head binary-key Hopfield memory (hopfield-int-semantics.v1).
+    let checkpoint = match manifest.get("hopfield") {
+        None | Some(serde_json::Value::Null) => checkpoint,
+        Some(doc) => {
+            let hopfield = parse_hopfield(doc, &topology, &mut load_with_entry)?;
+            checkpoint
+                .with_hopfield(hopfield)
+                .map_err(|e| StateCheckpointImportError::Model(e.to_string()))?
+        }
+    };
+
     Ok(StateCheckpointBundle {
         checkpoint,
         topology,
@@ -453,6 +481,290 @@ pub fn import_state_checkpoint(
 
 /// Compatibility name for callers migrating from the former benchmark owner.
 pub use import_state_checkpoint as load_state_checkpoint;
+
+fn hopfield_manifest_error(reason: impl Into<String>) -> StateCheckpointImportError {
+    StateCheckpointImportError::Manifest {
+        reason: format!("hopfield: {}", reason.into()),
+    }
+}
+
+/// Load one Hopfield tensor through the sha-verifying loader and check its
+/// declared shape, dtype prefix, layout, and byte length.
+fn load_hopfield_tensor<'a, F>(
+    load: &mut F,
+    name: &str,
+    shape: &[usize],
+    dtype_prefix: &str,
+    elem_bytes: usize,
+) -> Result<Vec<u8>, StateCheckpointImportError>
+where
+    F: FnMut(&str) -> Result<(&'a serde_json::Value, Vec<u8>), StateCheckpointImportError>,
+{
+    let (entry, bytes) = load(name)?;
+    let actual_shape: Vec<u64> = entry["shape"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(serde_json::Value::as_u64).collect())
+        .unwrap_or_default();
+    let expected_shape: Vec<u64> = shape.iter().map(|&d| d as u64).collect();
+    if actual_shape != expected_shape {
+        return Err(hopfield_manifest_error(format!(
+            "tensor {name} shape {actual_shape:?} != {expected_shape:?}"
+        )));
+    }
+    let dtype = entry["dtype"].as_str().unwrap_or_default();
+    if !dtype.starts_with(dtype_prefix) {
+        return Err(hopfield_manifest_error(format!(
+            "tensor {name} dtype {dtype:?} must be {dtype_prefix}"
+        )));
+    }
+    if let Some(layout) = entry.get("layout").filter(|v| !v.is_null())
+        && layout.as_str() != Some("row_major")
+    {
+        return Err(hopfield_manifest_error(format!(
+            "tensor {name} layout {layout} != \"row_major\""
+        )));
+    }
+    let expected_len = shape.iter().product::<usize>() * elem_bytes;
+    if bytes.len() != expected_len {
+        return Err(hopfield_manifest_error(format!(
+            "tensor {name} byte length {} != {expected_len}",
+            bytes.len()
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Parse and integrity-check the optional `"hopfield"` manifest block. Every
+/// referenced tensor is resolved through the top-level `"tensors"` array and
+/// SHA-256 verified; structural validation (trits, placements, table ranges)
+/// is re-run by [`StateCheckpoint::with_hopfield`].
+fn parse_hopfield<'a, F>(
+    doc: &serde_json::Value,
+    topology: &StateTopology,
+    load: &mut F,
+) -> Result<HopfieldCheckpoint, StateCheckpointImportError>
+where
+    F: FnMut(&str) -> Result<(&'a serde_json::Value, Vec<u8>), StateCheckpointImportError>,
+{
+    let obj = doc
+        .as_object()
+        .ok_or_else(|| hopfield_manifest_error("block must be an object"))?;
+    if let Some(unknown) = obj
+        .keys()
+        .find(|k| !HOPFIELD_MANIFEST_KEYS.contains(&k.as_str()))
+    {
+        return Err(hopfield_manifest_error(format!("unknown key {unknown:?}")));
+    }
+    // Only the pinned retrieval mode is lowered: whole-window softmax LUT with
+    // the current token visible at age 0.
+    if let Some(r) = obj.get("retrieval")
+        && r.as_str() != Some("softmax_lut")
+    {
+        return Err(hopfield_manifest_error(format!(
+            "unsupported retrieval {r} (only \"softmax_lut\")"
+        )));
+    }
+    if let Some(v) = obj.get("include_self")
+        && v.as_bool() != Some(true)
+    {
+        return Err(hopfield_manifest_error(format!(
+            "unsupported include_self {v} (only true)"
+        )));
+    }
+    let uint = |v: &serde_json::Value, what: &str| -> Result<usize, StateCheckpointImportError> {
+        v.as_u64()
+            .map(|n| n as usize)
+            .ok_or_else(|| hopfield_manifest_error(format!("{what} missing or non-integer")))
+    };
+    let u8_array = |v: &serde_json::Value,
+                    what: &str,
+                    len: usize|
+     -> Result<Vec<u8>, StateCheckpointImportError> {
+        let arr = v
+            .as_array()
+            .ok_or_else(|| hopfield_manifest_error(format!("{what} must be an array")))?;
+        if arr.len() != len {
+            return Err(hopfield_manifest_error(format!(
+                "{what} has {} entries, expected {len}",
+                arr.len()
+            )));
+        }
+        arr.iter()
+            .enumerate()
+            .map(|(i, e)| {
+                e.as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(|| hopfield_manifest_error(format!("{what}[{i}] = {e} not a u8")))
+            })
+            .collect()
+    };
+    let tensor_name =
+        |v: &serde_json::Value, what: &str| -> Result<String, StateCheckpointImportError> {
+            v.as_str().map(str::to_string).ok_or_else(|| {
+                hopfield_manifest_error(format!("{what} must be a tensor name string"))
+            })
+        };
+    let as_i8 = |bytes: Vec<u8>| -> Vec<i8> { bytes.into_iter().map(|b| b as i8).collect() };
+    let as_u16 = |bytes: Vec<u8>| -> Vec<u16> {
+        bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect()
+    };
+    let model_err = |e: gbf_kernel::model_ref::ModelRefError| {
+        StateCheckpointImportError::Model(format!("hopfield: {e}"))
+    };
+
+    let lut_units = uint(&doc["lut_units"], "lut_units")?;
+    let geometry = HopfieldGeometry {
+        cache_len: uint(&doc["cache_len"], "cache_len")?,
+        key_bits: uint(&doc["key_bits"], "key_bits")?,
+        val_dim: uint(&doc["val_dim"], "val_dim")?,
+        n_heads: uint(&doc["n_heads"], "n_heads")?,
+        lut_units: u32::try_from(lut_units)
+            .map_err(|_| hopfield_manifest_error("lut_units does not fit u32"))?,
+    };
+    geometry
+        .validate()
+        .map_err(|e| StateCheckpointImportError::Model(e.to_string()))?;
+    let d_model = topology.d_model;
+    let write_after_block = uint(&doc["write_after_block"], "write_after_block")?;
+    let exp_lut_vec = u8_array(&doc["exp_lut_u8"], "exp_lut_u8", HOPFIELD_EXP_LUT_LEN)?;
+    let mut exp_lut_u8 = [0u8; HOPFIELD_EXP_LUT_LEN];
+    exp_lut_u8.copy_from_slice(&exp_lut_vec);
+
+    let writer = doc["writer"]
+        .as_object()
+        .ok_or_else(|| hopfield_manifest_error("writer must be an object"))?;
+    if let Some(unknown) = writer
+        .keys()
+        .find(|k| !["w_k", "w_v", "w_v_scale"].contains(&k.as_str()))
+    {
+        return Err(hopfield_manifest_error(format!(
+            "writer: unknown key {unknown:?}"
+        )));
+    }
+    let w_k_name = tensor_name(&doc["writer"]["w_k"], "writer.w_k")?;
+    let w_v_name = tensor_name(&doc["writer"]["w_v"], "writer.w_v")?;
+    let w_v_scale_name = tensor_name(&doc["writer"]["w_v_scale"], "writer.w_v_scale")?;
+    let w_k = as_i8(load_hopfield_tensor(
+        load,
+        &w_k_name,
+        &[geometry.key_bits, d_model],
+        "i8",
+        1,
+    )?);
+    let w_v_w = as_i8(load_hopfield_tensor(
+        load,
+        &w_v_name,
+        &[geometry.val_dim, d_model],
+        "i8",
+        1,
+    )?);
+    let w_v_scale = as_u16(load_hopfield_tensor(
+        load,
+        &w_v_scale_name,
+        &[geometry.val_dim],
+        "u16",
+        2,
+    )?);
+    let w_v = TernaryLayer::new(geometry.val_dim, d_model, w_v_w, w_v_scale).map_err(model_err)?;
+
+    let readers_doc = doc["readers"]
+        .as_array()
+        .ok_or_else(|| hopfield_manifest_error("readers must be an array"))?;
+    let mut readers = Vec::with_capacity(readers_doc.len());
+    for (i, rd) in readers_doc.iter().enumerate() {
+        let ro = rd
+            .as_object()
+            .ok_or_else(|| hopfield_manifest_error(format!("readers[{i}] must be an object")))?;
+        if let Some(unknown) = ro.keys().find(|k| {
+            ![
+                "after_block",
+                "w_q",
+                "w_o",
+                "w_o_scale",
+                "score_mult_u8",
+                "recency_bias_i8",
+            ]
+            .contains(&k.as_str())
+        }) {
+            return Err(hopfield_manifest_error(format!(
+                "readers[{i}]: unknown key {unknown:?}"
+            )));
+        }
+        let after_block = uint(&rd["after_block"], &format!("readers[{i}].after_block"))?;
+        let w_q_name = tensor_name(&rd["w_q"], &format!("readers[{i}].w_q"))?;
+        let w_o_name = tensor_name(&rd["w_o"], &format!("readers[{i}].w_o"))?;
+        let w_o_scale_name = tensor_name(&rd["w_o_scale"], &format!("readers[{i}].w_o_scale"))?;
+        let rb_name = tensor_name(
+            &rd["recency_bias_i8"],
+            &format!("readers[{i}].recency_bias_i8"),
+        )?;
+        let score_mult_u8 = u8_array(
+            &rd["score_mult_u8"],
+            &format!("readers[{i}].score_mult_u8"),
+            geometry.n_heads,
+        )?;
+        let w_q = as_i8(load_hopfield_tensor(
+            load,
+            &w_q_name,
+            &[geometry.key_bits, d_model],
+            "i8",
+            1,
+        )?);
+        let w_o_w = as_i8(load_hopfield_tensor(
+            load,
+            &w_o_name,
+            &[d_model, geometry.val_dim],
+            "i8",
+            1,
+        )?);
+        let w_o_scale = as_u16(load_hopfield_tensor(
+            load,
+            &w_o_scale_name,
+            &[d_model],
+            "u16",
+            2,
+        )?);
+        let recency_bias_i8 = as_i8(load_hopfield_tensor(
+            load,
+            &rb_name,
+            &[geometry.n_heads, geometry.cache_len],
+            "i8",
+            1,
+        )?);
+        let w_o =
+            TernaryLayer::new(d_model, geometry.val_dim, w_o_w, w_o_scale).map_err(model_err)?;
+        readers.push(HopfieldReaderCheckpoint {
+            after_block,
+            w_q,
+            w_o,
+            score_mult_u8,
+            recency_bias_i8,
+        });
+    }
+    let declared: Vec<usize> = doc["read_after_blocks"]
+        .as_array()
+        .ok_or_else(|| hopfield_manifest_error("read_after_blocks must be an array"))?
+        .iter()
+        .map(|v| uint(v, "read_after_blocks[]"))
+        .collect::<Result<_, _>>()?;
+    let actual: Vec<usize> = readers.iter().map(|r| r.after_block).collect();
+    if declared != actual {
+        return Err(hopfield_manifest_error(format!(
+            "read_after_blocks {declared:?} != readers[].after_block {actual:?}"
+        )));
+    }
+    Ok(HopfieldCheckpoint {
+        geometry,
+        write_after_block,
+        exp_lut_u8,
+        w_k,
+        w_v,
+        readers,
+    })
+}
 
 #[cfg(test)]
 pub(crate) fn write_synthetic_ternary_norm_moe_export(
@@ -616,7 +928,112 @@ pub(crate) fn write_synthetic_ternary_norm_moe_export(
         }));
     }
 
-    let manifest = json!({
+    let hopfield_doc = match ck.hopfield() {
+        None => None,
+        Some(h) => {
+            let g = h.geometry;
+            let i8_bytes = |w: &[i8]| -> Vec<u8> { w.iter().map(|&v| v as u8).collect() };
+            let tern_bytes = |l: &TernaryLayer| -> (Vec<u8>, Vec<u8>) {
+                let mut tern = Vec::with_capacity(l.rows() * l.cols());
+                let mut scales = Vec::with_capacity(l.rows() * 2);
+                for r in 0..l.rows() {
+                    tern.extend(l.row(r).iter().map(|&w| w as u8));
+                    scales.extend_from_slice(&l.scale_raw(r).to_le_bytes());
+                }
+                (tern, scales)
+            };
+            let tern_dtype = "i8 (values in {-1,0,1})";
+            let scale_dtype = "u16_le (Q8.8; f32 = raw/256)";
+            write_tensor(
+                "hopfield_writer_w_k",
+                "tensors/hopfield_writer_w_k.i8.bin",
+                "hopfield_writer_sign_key_projection",
+                tern_dtype,
+                json!([g.key_bits, topo.d_model]),
+                &i8_bytes(&h.w_k),
+            )?;
+            let (wv, wv_scale) = tern_bytes(&h.w_v);
+            write_tensor(
+                "hopfield_writer_w_v",
+                "tensors/hopfield_writer_w_v.i8.bin",
+                "hopfield_writer_value_projection",
+                tern_dtype,
+                json!([g.val_dim, topo.d_model]),
+                &wv,
+            )?;
+            write_tensor(
+                "hopfield_writer_w_v_scale",
+                "tensors/hopfield_writer_w_v_scale.q8_8_u16le.bin",
+                "hopfield_writer_value_projection_row_scale",
+                scale_dtype,
+                json!([g.val_dim]),
+                &wv_scale,
+            )?;
+            let mut readers = Vec::with_capacity(h.readers.len());
+            for (i, r) in h.readers.iter().enumerate() {
+                let base = format!("hopfield_r{i}");
+                write_tensor(
+                    &format!("{base}_w_q"),
+                    &format!("tensors/{base}_w_q.i8.bin"),
+                    "hopfield_reader_sign_query_projection",
+                    tern_dtype,
+                    json!([g.key_bits, topo.d_model]),
+                    &i8_bytes(&r.w_q),
+                )?;
+                let (wo, wo_scale) = tern_bytes(&r.w_o);
+                write_tensor(
+                    &format!("{base}_w_o"),
+                    &format!("tensors/{base}_w_o.i8.bin"),
+                    "hopfield_reader_output_projection",
+                    tern_dtype,
+                    json!([topo.d_model, g.val_dim]),
+                    &wo,
+                )?;
+                write_tensor(
+                    &format!("{base}_w_o_scale"),
+                    &format!("tensors/{base}_w_o_scale.q8_8_u16le.bin"),
+                    "hopfield_reader_output_projection_row_scale",
+                    scale_dtype,
+                    json!([topo.d_model]),
+                    &wo_scale,
+                )?;
+                write_tensor(
+                    &format!("{base}_recency_bias"),
+                    &format!("tensors/{base}_recency_bias.i8.bin"),
+                    "hopfield_reader_recency_bias_by_age",
+                    "i8",
+                    json!([g.n_heads, g.cache_len]),
+                    &i8_bytes(&r.recency_bias_i8),
+                )?;
+                readers.push(json!({
+                    "after_block": r.after_block,
+                    "w_q": format!("{base}_w_q"),
+                    "w_o": format!("{base}_w_o"),
+                    "w_o_scale": format!("{base}_w_o_scale"),
+                    "score_mult_u8": r.score_mult_u8,
+                    "recency_bias_i8": format!("{base}_recency_bias"),
+                }));
+            }
+            Some(json!({
+                "cache_len": g.cache_len,
+                "key_bits": g.key_bits,
+                "val_dim": g.val_dim,
+                "n_heads": g.n_heads,
+                "lut_units": g.lut_units,
+                "write_after_block": h.write_after_block,
+                "read_after_blocks": h.read_after_blocks(),
+                "exp_lut_u8": h.exp_lut_u8.to_vec(),
+                "writer": {
+                    "w_k": "hopfield_writer_w_k",
+                    "w_v": "hopfield_writer_w_v",
+                    "w_v_scale": "hopfield_writer_w_v_scale",
+                },
+                "readers": readers,
+            }))
+        }
+    };
+
+    let mut manifest = json!({
         "schema": MOE_STATE_CHECKPOINT_SCHEMA,
         "git_sha": "synthetic",
         "topology": {
@@ -641,6 +1058,9 @@ pub(crate) fn write_synthetic_ternary_norm_moe_export(
         "layers": layers,
         "tensors": tensor_index,
     });
+    if let Some(h) = hopfield_doc {
+        manifest["hopfield"] = h;
+    }
     let manifest_path = export_dir.join("manifest.json");
     std::fs::write(
         &manifest_path,
@@ -656,7 +1076,9 @@ pub(crate) fn write_synthetic_ternary_norm_moe_export(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gbf_kernel::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint;
+    use gbf_kernel::state_model_ref::{
+        IntStateLoweredModel, synthetic_ternary_norm_moe_state_checkpoint,
+    };
 
     #[test]
     fn imports_committed_dense_state_checkpoint() {
@@ -666,6 +1088,10 @@ mod tests {
         assert_eq!(bundle.manifest_schema, DENSE_STATE_CHECKPOINT_SCHEMA);
         assert_eq!(bundle.topology.n_experts, 1);
         assert!(bundle.tensors_verified > 0);
+        assert!(
+            bundle.checkpoint.hopfield().is_none(),
+            "pre-Hopfield exports import with no memory block"
+        );
     }
 
     #[test]
@@ -720,5 +1146,254 @@ mod tests {
             import_state_checkpoint(dir.path()),
             Err(StateCheckpointImportError::Manifest { .. })
         ));
+    }
+
+    fn hopfield_moe_checkpoint() -> StateCheckpoint {
+        use gbf_kernel::state_model_ref::synthetic_hopfield_checkpoint;
+        let topo = StateTopology {
+            d_model: 16,
+            d_ff: 32,
+            n_blocks: 5,
+            state_slots: 16,
+            vocab: 48,
+            n_experts: 4,
+            logit_paging: LogitPaging::SinglePage,
+        };
+        let base = synthetic_ternary_norm_moe_state_checkpoint(topo, 0x77);
+        // Extended champion decay raws (beyond the MT4 240 ceiling).
+        let decay: Vec<u16> = (0..topo.state_slots)
+            .map(|s| [128u16, 224, 248, 252][s / 4])
+            .collect();
+        let embedding: Vec<f32> = (0..topo.vocab)
+            .flat_map(|id| base.embedding_row_at(id).to_vec())
+            .collect();
+        let geometry = HopfieldGeometry {
+            cache_len: 8,
+            key_bits: 32,
+            val_dim: 8,
+            n_heads: 4,
+            lut_units: 32,
+        };
+        StateCheckpoint::new_moe(
+            topo,
+            embedding,
+            base.state_in.clone(),
+            base.state_out.clone(),
+            decay,
+            base.blocks().to_vec(),
+        )
+        .expect("extended-decay 5-block MoE")
+        .with_hopfield(synthetic_hopfield_checkpoint(
+            16,
+            geometry,
+            2,
+            &[2, 4],
+            0x77,
+        ))
+        .expect("hopfield attaches")
+    }
+
+    fn rewrite_manifest(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+        let man_path = dir.join("manifest.json");
+        let mut man: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&man_path).expect("read manifest"))
+                .expect("parse manifest");
+        edit(&mut man);
+        std::fs::write(&man_path, serde_json::to_vec_pretty(&man).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn imports_hopfield_manifest_round_trip_with_extended_decay_and_sha_checks() {
+        let ck = hopfield_moe_checkpoint();
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_synthetic_ternary_norm_moe_export(dir.path(), &ck).expect("writes export");
+
+        // Without the hopfield block the same export imports with no memory.
+        let plain_dir = tempfile::tempdir().expect("tempdir");
+        let plain_ck = StateCheckpoint::new_moe(
+            ck.topology(),
+            (0..ck.topology().vocab)
+                .flat_map(|id| ck.embedding_row_at(id).to_vec())
+                .collect(),
+            ck.state_in.clone(),
+            ck.state_out.clone(),
+            ck.decay_raw().to_vec(),
+            ck.blocks().to_vec(),
+        )
+        .expect("plain");
+        write_synthetic_ternary_norm_moe_export(plain_dir.path(), &plain_ck).expect("writes");
+        let plain = import_state_checkpoint(plain_dir.path()).expect("imports plain");
+        assert!(plain.checkpoint.hopfield().is_none());
+
+        let bundle = import_state_checkpoint(dir.path()).expect("imports hopfield export");
+        assert_eq!(bundle.topology.n_blocks, 5);
+        assert_eq!(
+            bundle.checkpoint.decay_raw(),
+            &[
+                128, 128, 128, 128, 224, 224, 224, 224, 248, 248, 248, 248, 252, 252, 252, 252
+            ]
+        );
+        // 3 writer tensors + 4 per reader x 2 readers beyond the plain export.
+        assert_eq!(bundle.tensors_verified, plain.tensors_verified + 3 + 8);
+        let (want, got) = (
+            ck.hopfield().expect("src"),
+            bundle.checkpoint.hopfield().expect("imported hopfield"),
+        );
+        assert_eq!(got.geometry, want.geometry);
+        assert_eq!(got.write_after_block, 2);
+        assert_eq!(got.read_after_blocks(), vec![2, 4]);
+        assert_eq!(got.exp_lut_u8, want.exp_lut_u8);
+        assert_eq!(got.w_k, want.w_k);
+        for row in 0..want.w_v.rows() {
+            assert_eq!(got.w_v.row(row), want.w_v.row(row));
+            assert_eq!(got.w_v.scale_raw(row), want.w_v.scale_raw(row));
+        }
+        for (g, w) in got.readers.iter().zip(&want.readers) {
+            assert_eq!(g.after_block, w.after_block);
+            assert_eq!(g.w_q, w.w_q);
+            assert_eq!(g.score_mult_u8, w.score_mult_u8);
+            assert_eq!(g.recency_bias_i8, w.recency_bias_i8);
+            for row in 0..w.w_o.rows() {
+                assert_eq!(g.w_o.row(row), w.w_o.row(row));
+                assert_eq!(g.w_o.scale_raw(row), w.w_o.scale_raw(row));
+            }
+        }
+        // Lowered integer forwards of source and import are identical.
+        let a = IntStateLoweredModel::lower(&ck).expect("lower src");
+        let b = IntStateLoweredModel::lower(&bundle.checkpoint).expect("lower import");
+        let (mut sa, mut sb) = (a.zero_state(), b.zero_state());
+        let (mut ra, mut rb) = (
+            a.new_hopfield_state().unwrap(),
+            b.new_hopfield_state().unwrap(),
+        );
+        let mut tok = 1usize;
+        for _ in 0..12 {
+            let ta = a.step(tok, &mut sa, Some(&mut ra));
+            let tb = b.step(tok, &mut sb, Some(&mut rb));
+            assert_eq!(ta.logits, tb.logits);
+            assert_eq!(ta.hopfield, tb.hopfield);
+            tok = ta.argmax_full;
+        }
+        assert_eq!(ra, rb);
+
+        // Tampered hopfield tensor bytes -> ShaMismatch.
+        let qpath = dir.path().join("tensors/hopfield_r1_w_q.i8.bin");
+        let original = std::fs::read(&qpath).expect("read w_q");
+        let mut bad = original.clone();
+        bad[0] = if bad[0] == 1 { 0 } else { 1 };
+        std::fs::write(&qpath, &bad).expect("tamper");
+        assert!(matches!(
+            import_state_checkpoint(dir.path()),
+            Err(StateCheckpointImportError::ShaMismatch { tensor }) if tensor == "hopfield_r1_w_q"
+        ));
+        std::fs::write(&qpath, &original).expect("restore");
+        assert!(import_state_checkpoint(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn rejects_corrupt_hopfield_manifests() {
+        let ck = hopfield_moe_checkpoint();
+        let fresh = || {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_synthetic_ternary_norm_moe_export(dir.path(), &ck).expect("writes export");
+            dir
+        };
+        let expect_manifest = |dir: &Path, why: &str| {
+            assert!(
+                matches!(
+                    import_state_checkpoint(dir),
+                    Err(StateCheckpointImportError::Manifest { .. })
+                ),
+                "{why}: expected Manifest error"
+            );
+        };
+        let expect_model = |dir: &Path, why: &str| {
+            assert!(
+                matches!(
+                    import_state_checkpoint(dir),
+                    Err(StateCheckpointImportError::Model(_))
+                ),
+                "{why}: expected Model error"
+            );
+        };
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| {
+            m["hopfield"]["readers"][0]["score_mult_u8"][1] = 128.into()
+        });
+        expect_model(d.path(), "score multiplier 128");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| {
+            m["hopfield"]["read_after_blocks"] = serde_json::json!([2, 3])
+        });
+        expect_manifest(d.path(), "read_after_blocks disagrees with readers");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| m["hopfield"]["retrieval"] = "topk_int".into());
+        expect_manifest(d.path(), "unsupported retrieval mode");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| m["hopfield"]["include_self"] = false.into());
+        expect_manifest(d.path(), "strictly-past retrieval");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| m["hopfield"]["bogus"] = 1.into());
+        expect_manifest(d.path(), "unknown hopfield key");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| {
+            let lut = m["hopfield"]["exp_lut_u8"].as_array_mut().unwrap();
+            lut.pop();
+        });
+        expect_manifest(d.path(), "short exp LUT");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| {
+            for t in m["tensors"].as_array_mut().unwrap() {
+                if t["name"] == "hopfield_writer_w_k" {
+                    t["shape"] = serde_json::json!([16, 32]);
+                }
+            }
+        });
+        expect_manifest(d.path(), "transposed w_k shape");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| {
+            for t in m["tensors"].as_array_mut().unwrap() {
+                if t["name"] == "hopfield_r0_w_o_scale" {
+                    t["dtype"] = "f32_le".into();
+                }
+            }
+        });
+        expect_manifest(d.path(), "non-u16 scale dtype");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| m["hopfield"]["write_after_block"] = 5.into());
+        expect_model(d.path(), "write after a missing block");
+
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| m["hopfield"]["key_bits"] = 24.into());
+        expect_model(d.path(), "per-head key bits not byte aligned");
+
+        // A non-ternary w_k byte with a consistent sha -> Model error.
+        let d = fresh();
+        let kpath = d.path().join("tensors/hopfield_writer_w_k.i8.bin");
+        let mut kb = std::fs::read(&kpath).unwrap();
+        kb[3] = 2;
+        std::fs::write(&kpath, &kb).unwrap();
+        rewrite_manifest(d.path(), |m| {
+            for t in m["tensors"].as_array_mut().unwrap() {
+                if t["name"] == "hopfield_writer_w_k" {
+                    t["sha256"] = sha256(&kb).to_hex().into();
+                }
+            }
+        });
+        expect_model(d.path(), "non-ternary w_k");
+
+        // Missing referenced tensor.
+        let d = fresh();
+        rewrite_manifest(d.path(), |m| m["hopfield"]["writer"]["w_v"] = "nope".into());
+        expect_manifest(d.path(), "missing tensor");
     }
 }

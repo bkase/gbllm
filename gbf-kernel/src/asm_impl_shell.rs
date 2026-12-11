@@ -76,8 +76,8 @@ use crate::asm_impl_model::{
 };
 use crate::asm_impl_state::{
     PagedHeadStorage, S_INPUT_ADDR, S_RNG_ADDR, S_SAMPLED_ADDR, S_STACK_TOP, ShellWram,
-    StateWramLayout, WeightLowering, assemble_state_rom, emit_sram_init, emit_state_forward_body,
-    emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
+    StateWramLayout, WeightLowering, assemble_state_rom, emit_ring_reset, emit_sram_init,
+    emit_state_forward_body, emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
     plan_state_rom_with_extra_lengths, plan_state_rom_with_paged_head_storage, set_bank,
 };
 use crate::state_model_ref::IntStateLoweredModel;
@@ -1939,6 +1939,13 @@ pub struct SubwordShellRom {
     pub ui_bank_bytes: usize,
     pub tokenizer_bank_bytes: usize,
     pub table_bytes: usize,
+    /// 32-lane tied-head tiles (`SramFull`) and how many of them are
+    /// code-generated (`0` / `0` for streamed heads).
+    pub head_tiles: usize,
+    pub generated_head_tiles: usize,
+    /// Dedicated Hopfield ROMX bank (`Some` iff the model carries a Hopfield
+    /// memory).
+    pub hopfield_bank: Option<u16>,
 }
 
 /// Interactive tokenizer overlay inside the shell's private 256-byte page.
@@ -2976,7 +2983,8 @@ pub fn build_state_subword_shell_rom_with_seed(
 /// Admits:
 /// - Any dense `LogitPaging::Paged` topology (existing behavior; `V3` lowering).
 /// - Production MoE `LogitPaging::Paged` topologies (`d_model == 192`,
-///   `d_ff in {384, 512}`, `state_slots == 192`, `6 <= n_blocks <= 8`,
+///   `d_ff in {384, 512}`, `state_slots == 192`, `4 <= n_blocks <= 8`
+///   (the 5-block champion included),
 ///   `2 <= n_experts <= 28`, `vocab in {1024, 2048}`), which automatically
 ///   select `WeightLowering::TmacPacked + PagedHeadStorage::SramFull` (bank
 ///   budget `<= 512` is enforced by the ROM planner).
@@ -2991,7 +2999,7 @@ pub fn is_supported_interactive_subword_topology(t: crate::state_model_ref::Stat
     t.d_model == 192
         && matches!(t.d_ff, 384 | 512)
         && t.state_slots == 192
-        && (6..=8).contains(&t.n_blocks)
+        && (4..=8).contains(&t.n_blocks)
         && (2..=28).contains(&t.n_experts)
         && matches!(t.vocab, 1024 | 2048)
 }
@@ -3030,7 +3038,7 @@ fn build_state_subword_shell_rom_impl(
         return Err(ModelRomError::UnsupportedTopology {
             detail: format!(
                 "interactive subword shell requires a dense Paged model or production MoE Paged model \
-                 (d192/ff in {{384, 512}}/slots192/6..=8blk, 2<=E<=28, V in {{1024, 2048}}); got d_model={} d_ff={} \
+                 (d192/ff in {{384, 512}}/slots192/4..=8blk, 2<=E<=28, V in {{1024, 2048}}); got d_model={} d_ff={} \
                  slots={} blocks={} experts={} vocab={} paging={:?}",
                 t.d_model, t.d_ff, t.state_slots, t.n_blocks, t.n_experts, t.vocab, t.logit_paging
             ),
@@ -3048,7 +3056,8 @@ fn build_state_subword_shell_rom_impl(
         });
     }
     let id_bytes_banks = build_id_bytes_banks(id_bytes, geom);
-    let layout = StateWramLayout::plan(t, model.down_width, true)?;
+    // Includes the Hopfield ring/retrieval scratch when the model carries one.
+    let layout = StateWramLayout::plan_for_model(model, true)?;
     let sh = layout
         .shell
         .expect("interactive shell layout has shell page");
@@ -3115,6 +3124,8 @@ fn build_state_subword_shell_rom_impl(
     a_to(&mut asm, S_RNG_ADDR);
     ld_r_imm(&mut asm, Reg8::A, (rng_seed >> 8) as u8);
     a_to(&mut asm, S_RNG_ADDR + 1);
+    // Cold-boot ring metadata (Hopfield only; emits nothing otherwise).
+    emit_ring_reset(&mut asm, &plan.layout);
     map_ui(&mut asm);
     call_abs(&mut asm, ui.init);
 
@@ -3150,6 +3161,8 @@ fn build_state_subword_shell_rom_impl(
         plan.layout.state,
         (4 * plan.layout.topology.state_slots) as u16,
     );
+    // A new prompt also empties the Hopfield KV ring (Hopfield only).
+    emit_ring_reset(&mut asm, &plan.layout);
 
     // Warm recurrent state with every exact u16 BPE id, no RNG draws.
     asm.i(Instr::XorA {
@@ -3189,7 +3202,14 @@ fn build_state_subword_shell_rom_impl(
         src: AluSrc8::Reg(Reg8::B),
     });
     asm.jr(Some(Cond::Z), "ss_warm_last");
-    asm.call("advance_state");
+    if plan.hopfield.is_some() {
+        // Hopfield: the intermediate id must still reach its KV insertion
+        // (state stage + blocks 0..=write_after_block + K/V + insert), but
+        // skips both reads, the later blocks, the head and the sampler.
+        asm.call("hop_prefill_token");
+    } else {
+        asm.call("advance_state");
+    }
     asm.jr(None, "subword_warm_boundary");
     asm.label("ss_warm_last");
     asm.call("subword_forward_pass");
@@ -3320,6 +3340,10 @@ fn build_state_subword_shell_rom_impl(
     extra_payloads.extend(id_bytes_banks);
     let (rom, rom_size, table_bytes) =
         assemble_state_rom("GBFSUBSHELL", driver, &plan, model, &extra_payloads)?;
+    let (head_tiles, generated_head_tiles) = plan
+        .tmac_head
+        .map_or((0, 0), |tmac| (tmac.n_tiles, tmac.gen_tiles));
+    let hopfield_bank = plan.hopfield_bank();
 
     Ok(SubwordShellRom {
         rom,
@@ -3345,6 +3369,9 @@ fn build_state_subword_shell_rom_impl(
         ui_bank_bytes,
         tokenizer_bank_bytes,
         table_bytes,
+        head_tiles,
+        generated_head_tiles,
+        hopfield_bank,
     })
 }
 
@@ -4115,6 +4142,70 @@ mod tests {
             assert!(*id < 76, "id {id} outside charset_v1");
             assert_ne!(*id, SHELL_NEWLINE_ID);
         }
+    }
+
+    #[test]
+    fn typed_subword_shell_builds_champion_e27x5_hopfield_with_all_generated_head_tiles() {
+        use crate::state_model_ref::{
+            HopfieldGeometry, StateTopology, synthetic_hopfield_checkpoint,
+            synthetic_ternary_norm_moe_state_checkpoint,
+        };
+        let topo = StateTopology {
+            n_experts: 27,
+            n_blocks: 5,
+            ..StateTopology::D192_MOE
+        };
+        for blocks in 4..=8 {
+            assert!(is_supported_interactive_subword_topology(StateTopology {
+                n_blocks: blocks,
+                ..topo
+            }));
+        }
+        assert!(!is_supported_interactive_subword_topology(StateTopology {
+            n_blocks: 3,
+            ..topo
+        }));
+        let ck = synthetic_ternary_norm_moe_state_checkpoint(topo, 0xC4A3)
+            .with_hopfield(synthetic_hopfield_checkpoint(
+                topo.d_model,
+                HopfieldGeometry::CHAMPION,
+                2,
+                &[2, 4],
+                0xC4A3,
+            ))
+            .expect("hopfield attaches");
+        let lowered = IntStateLoweredModel::lower(&ck).expect("champion lowers");
+        let cfg = crate::decode::SamplerConfig::new(8, 2253).expect("sampler");
+        let (id_bytes, merges) = synthetic_subword_tables();
+        let font = vec![0u8; SUBWORD_FONT_BYTES];
+        let rom = build_state_subword_shell_rom(&lowered, &cfg, 2, &font, &id_bytes, &merges)
+            .expect("champion E27x5 + Hopfield interactive shell builds");
+        assert_eq!(rom.weight_lowering, WeightLowering::TmacPacked);
+        assert_eq!(rom.paged_head_storage, PagedHeadStorage::SramFull);
+        assert!(rom.bank_count <= 512, "banks={}", rom.bank_count);
+        assert_eq!((rom.head_tiles, rom.generated_head_tiles), (6, 6));
+        assert_eq!(rom.rom.len(), 8 << 20, "8 MiB image");
+        // MBC5+RAM with 32 KiB SRAM: ring in RAM banks 1..2.
+        assert_eq!(
+            (rom.rom[0x0147], rom.rom[0x0148], rom.rom[0x0149]),
+            (0x1A, 0x08, 0x03)
+        );
+        assert!(rom.hopfield_bank.is_some());
+        // ROM0 driver stays below the quarter-square tables at $3800.
+        assert!(usize::from(ENTRY_POINT) + rom.driver_bytes <= 0x3800);
+        // Hopfield scratch sits inside WRAM, below the stack arena.
+        let hw = rom.layout.hopfield.expect("hopfield WRAM");
+        assert_eq!(hw.zbuf & 0xFF, 0, "page-aligned score buffer");
+        assert!(hw.end <= 0xDF00 && hw.zbuf + 0x100 <= 0xDF00);
+        assert!(hw.zbuf >= 0xC000 && hw.ring_head >= 0xC000);
+        // Without Hopfield the same topology keeps the 8 KiB SRAM header.
+        let plain =
+            IntStateLoweredModel::lower(&synthetic_ternary_norm_moe_state_checkpoint(topo, 0xC4A3))
+                .expect("plain lowers");
+        let rom_plain = build_state_subword_shell_rom(&plain, &cfg, 2, &font, &id_bytes, &merges)
+            .expect("plain E27x5 shell builds");
+        assert_eq!(rom_plain.rom[0x0149], 0x02);
+        assert!(rom_plain.hopfield_bank.is_none() && rom_plain.layout.hopfield.is_none());
     }
 
     #[test]

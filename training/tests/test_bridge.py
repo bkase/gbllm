@@ -23,12 +23,14 @@ from gbtrain.bridge import (
     _read_safetensors,
     bridge_hardened_export,
 )
-from gbtrain.export import export_hardened
-from gbtrain.model import GBModel, ModelConfig
 
 
 def _tiny_hardened(tmp_path: Path, n_experts: int, vocab: int = 48) -> Path:
-    """Build a tiny model, harden it, return the hardened dir."""
+    """Build a tiny model, harden it, return the hardened dir (MLX only)."""
+    mx = pytest.importorskip("mlx.core")
+    from gbtrain.export import export_hardened
+    from gbtrain.model import GBModel, ModelConfig
+
     cfg = ModelConfig(
         d_model=16,
         d_ff=32,
@@ -40,8 +42,6 @@ def _tiny_hardened(tmp_path: Path, n_experts: int, vocab: int = 48) -> Path:
         qat_acts=True,
     )
     model = GBModel(cfg)
-    import mlx.core as mx
-
     mx.eval(model.parameters())
     hardened = tmp_path / "hardened"
     export_hardened(model, hardened)
@@ -317,3 +317,164 @@ def test_ternary_norm_bridge_validates_dtype_values_and_rejects_bad_configs(tmp_
     bad_rank2, _ = _make_ternary_norm_hardened(tmp_path / "bad_rank2", router_type="rank2_fp32", router_rank=3)
     with pytest.raises(ValueError, match="requires router_rank=2"):
         bridge_hardened_export(bad_rank2, tmp_path / "out_bad_rank2")
+
+
+# --- optional Binary-Key Hopfield SRAM cache section ---------------------------
+_HOP = dict(cache_len=8, key_bits=16, val_dim=8, n_heads=2, lut_units=32)
+
+
+def _add_hopfield(
+    base_dir: Path,
+    tensors: dict[str, np.ndarray],
+    *,
+    d_model: int = 16,
+    write_after: int = 0,
+    read_after: tuple[int, ...] = (0, 1),
+    rb_dtype: np.dtype = np.dtype("i1"),
+) -> dict:
+    """Add hopfield tensors + manifest section to a synthetic hardened dir."""
+    rng = np.random.default_rng(777)
+    kb, vd, nh, cl = _HOP["key_bits"], _HOP["val_dim"], _HOP["n_heads"], _HOP["cache_len"]
+    tern = np.array([-1, 0, 1], dtype=np.int8)
+    tensors = dict(tensors)
+    tensors["hopfield.writer.w_k.w_tern"] = rng.choice(tern, size=(kb, d_model))
+    tensors["hopfield.writer.w_v.w_tern"] = rng.choice(tern, size=(vd, d_model))
+    tensors["hopfield.writer.w_v.scale_raw"] = rng.integers(8, 128, size=(vd,), dtype=np.uint16)
+    readers = []
+    for r, blk in enumerate(read_after):
+        tensors[f"hopfield.readers.{r}.w_q.w_tern"] = rng.choice(tern, size=(kb, d_model))
+        tensors[f"hopfield.readers.{r}.w_o.w_tern"] = rng.choice(tern, size=(d_model, vd))
+        tensors[f"hopfield.readers.{r}.w_o.scale_raw"] = rng.integers(8, 128, size=(d_model,), dtype=np.uint16)
+        rb = np.zeros((nh, cl), dtype=np.int8)
+        rb[0] = rng.integers(-128, 128, size=cl)  # full int8 range, not just trits
+        rb[0, 0], rb[0, 1] = -128, 127
+        tensors[f"hopfield.readers.{r}.recency_bias_i8"] = rb.astype(rb_dtype)
+        readers.append({"after_block": blk, "score_mult_u8": [5 + r, 127]})
+    _write_safetensors_np(base_dir / "hardened.safetensors", tensors)
+    man = json.loads((base_dir / "manifest.json").read_text())
+    exp_lut = np.floor(255.0 * np.exp(-np.arange(256) / 32.0) + 0.5).astype(int).tolist()
+    man["hopfield"] = {
+        **_HOP,
+        "write_after_block": write_after,
+        "read_after_blocks": list(read_after),
+        "exp_lut_u8": exp_lut,
+        "writer": {"w_k": "hopfield.writer.w_k", "w_v": "hopfield.writer.w_v"},
+        "readers": readers,
+    }
+    (base_dir / "manifest.json").write_text(json.dumps(man, indent=2))
+    return tensors
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_hopfield_bridge_round_trip(tmp_path: Path) -> None:
+    plain, _ = _make_ternary_norm_hardened(tmp_path / "plain")
+    hop_dir, base_tensors = _make_ternary_norm_hardened(tmp_path / "hop")
+    src = _add_hopfield(hop_dir, base_tensors)
+
+    out_plain = bridge_hardened_export(plain, tmp_path / "rust_plain")
+    out_hop = bridge_hardened_export(hop_dir, tmp_path / "rust_hop")
+    man = json.loads((out_hop / "manifest.json").read_text())
+    man_plain = json.loads((out_plain / "manifest.json").read_text())
+
+    # Without a hopfield section nothing hopfield-shaped is emitted.
+    assert "hopfield" not in man_plain
+    assert not any(t["name"].startswith("hopfield") for t in man_plain["tensors"])
+
+    # With it: the non-hopfield part of the artifact is unchanged ...
+    hop_entries = [t for t in man["tensors"] if t["name"].startswith("hopfield")]
+    assert man["tensors"][: len(man_plain["tensors"])] == man_plain["tensors"]
+    stripped = {k: v for k, v in man.items() if k != "hopfield"}
+    stripped["tensors"] = man["tensors"][: len(man_plain["tensors"])]
+    assert stripped == man_plain
+    plain_files, hop_files = _tree_bytes(out_plain), _tree_bytes(out_hop)
+    for rel, payload in plain_files.items():
+        if rel != "manifest.json":
+            assert hop_files[rel] == payload, rel
+
+    # ... and the pinned hopfield object references emitted tensors.
+    exp_lut = np.floor(255.0 * np.exp(-np.arange(256) / 32.0) + 0.5).astype(int).tolist()
+    assert man["hopfield"] == {
+        "cache_len": 8,
+        "key_bits": 16,
+        "val_dim": 8,
+        "n_heads": 2,
+        "lut_units": 32,
+        "write_after_block": 0,
+        "read_after_blocks": [0, 1],
+        "exp_lut_u8": exp_lut,
+        "writer": {
+            "w_k": "hopfield_writer_w_k",
+            "w_v": "hopfield_writer_w_v",
+            "w_v_scale": "hopfield_writer_w_v_scale",
+        },
+        "readers": [
+            {
+                "after_block": blk,
+                "w_q": f"hopfield_r{r}_w_q",
+                "w_o": f"hopfield_r{r}_w_o",
+                "w_o_scale": f"hopfield_r{r}_w_o_scale",
+                "score_mult_u8": [5 + r, 127],
+                "recency_bias_i8": f"hopfield_r{r}_recency_bias",
+            }
+            for r, blk in enumerate((0, 1))
+        ],
+    }
+    by_name = {t["name"]: t for t in hop_entries}
+    expected = {
+        "hopfield_writer_w_k": ("tensors/hopfield_writer_w_k.i8.bin", "hopfield.writer.w_k.w_tern", "<i1"),
+        "hopfield_writer_w_v": ("tensors/hopfield_writer_w_v.i8.bin", "hopfield.writer.w_v.w_tern", "<i1"),
+        "hopfield_writer_w_v_scale": (
+            "tensors/hopfield_writer_w_v_scale.q8_8_u16le.bin", "hopfield.writer.w_v.scale_raw", "<u2"),
+    }
+    for r in range(2):
+        expected.update(
+            {
+                f"hopfield_r{r}_w_q": (f"tensors/hopfield_r{r}_w_q.i8.bin", f"hopfield.readers.{r}.w_q.w_tern", "<i1"),
+                f"hopfield_r{r}_w_o": (f"tensors/hopfield_r{r}_w_o.i8.bin", f"hopfield.readers.{r}.w_o.w_tern", "<i1"),
+                f"hopfield_r{r}_w_o_scale": (
+                    f"tensors/hopfield_r{r}_w_o_scale.q8_8_u16le.bin", f"hopfield.readers.{r}.w_o.scale_raw", "<u2"),
+                f"hopfield_r{r}_recency_bias": (
+                    f"tensors/hopfield_r{r}_recency_bias.i8.bin", f"hopfield.readers.{r}.recency_bias_i8", "<i1"),
+            }
+        )
+    assert set(by_name) == set(expected)
+    for name, (rel, key, dt) in expected.items():
+        entry = by_name[name]
+        assert entry["file"] == rel
+        assert entry["shape"] == list(src[key].shape)
+        payload = _read_bin(out_hop, rel)
+        assert hashlib.sha256(payload).hexdigest() == entry["sha256"], name
+        np.testing.assert_array_equal(np.frombuffer(payload, dtype=dt).reshape(src[key].shape), src[key])
+    # Full int8 range survives (recency bias is not ternary).
+    rb = np.frombuffer(_read_bin(out_hop, "tensors/hopfield_r0_recency_bias.i8.bin"), dtype=np.int8)
+    assert rb.min() == -128 and rb.max() == 127
+
+
+def test_hopfield_bridge_rejects_bad_payloads(tmp_path: Path) -> None:
+    d, t = _make_ternary_norm_hardened(tmp_path / "rb_dtype")
+    _add_hopfield(d, t, rb_dtype=np.dtype("<i2"))
+    with pytest.raises(ValueError, match="expected safetensors I8"):
+        bridge_hardened_export(d, tmp_path / "o1")
+
+    d, t = _make_ternary_norm_hardened(tmp_path / "placement")
+    _add_hopfield(d, t, write_after=1, read_after=(0, 1))
+    with pytest.raises(ValueError, match="placements"):
+        bridge_hardened_export(d, tmp_path / "o2")
+
+    d, t = _make_ternary_norm_hardened(tmp_path / "missing")
+    t = _add_hopfield(d, t)
+    del t["hopfield.readers.1.w_o.scale_raw"]
+    _write_safetensors_np(d / "hardened.safetensors", t)
+    with pytest.raises(ValueError, match="missing hopfield.readers.1.w_o.scale_raw"):
+        bridge_hardened_export(d, tmp_path / "o3")
+
+    d, t = _make_ternary_norm_hardened(tmp_path / "mult")
+    _add_hopfield(d, t)
+    man = json.loads((d / "manifest.json").read_text())
+    man["hopfield"]["readers"][0]["score_mult_u8"] = [5, 128]
+    (d / "manifest.json").write_text(json.dumps(man))
+    with pytest.raises(ValueError, match="score_mult_u8"):
+        bridge_hardened_export(d, tmp_path / "o4")
