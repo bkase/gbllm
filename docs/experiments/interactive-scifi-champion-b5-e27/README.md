@@ -8,6 +8,71 @@ Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block
 
 ![Game Boy DMG framebuffer at THE END after JOYP prompt entry "Deep in the forest" and 24-token generation](framebuffer.png)
 
+## Refined Champion candidate
+
+The [run report](../../../experiments/vsa-memory/runs/champion_refined_report.json)
+records the checkpoint hashes, selection curve, evaluation results and per-prompt
+timings. The original cartridge and its golden outputs remain available below.
+
+| Measurement | Champion at `01f3e3b` | Refined |
+|---|---:|---:|
+| Animated DMG shell, steady seconds per token | 8.816 | 8.512 |
+| Synthetic full 128-slot ring, seconds per token | 10.074 | 9.637 |
+| Integer bits per byte, reserved validation tails | 0.84128 | 0.83121 |
+| Integer next-token accuracy, same tails | 55.490% | 55.785% |
+| Hard QAT carried / fresh CE, 40 batches | 1.7708 / 1.8521 | 1.7471 / 1.8242 |
+| Entity recall CE, 16 / 64 | 2.7199 / 3.2314 | 2.7158 / 3.1866 |
+
+With the original weights, faster normalization squares, Hopfield projections
+and division, and one SRAM top-k scan yielded 8.515 seconds/token. All 120 IDs
+and five story pages matched the previous runtime. With the new weights all
+120 IDs and five pages matched their own host reference. Timing covers 23
+steady intervals per prompt in gbf-emu, excluding prompt processing and first
+output. Both builds use 506 banks, top-k 4, temperature 0.6 and seed 0x5eed.
+The synthetic full-ring test averages tokens 128 through 131.
+
+We continued hard QAT for 1,200 steps (19,660,800 tokens) with the tx640
+teacher, distillation weight 0.25, temperature 2 and 15% lane resets.
+Selection used mean carried and fresh CE on the first 12 windows per lane
+with a carried CE ceiling of 1.82. Step 1,200 won. Reloading the hardened
+export gave zero maximum logit difference on the parity probe.
+
+The 40-window diagnostic includes the selection windows. Separately, the Rust
+integer reference predicted the last 4,096 targets in each of 64 validation
+lanes, starting each slice with empty state. These 262,144 positions are
+disjoint from both earlier evaluations. Bits per byte fell in all 64 lanes
+and accuracy rose in 45. This is one training seed on the same fiction corpus.
+Individual stories can still repeat words or produce fragments such as
+“spellned”. An exploratory head-only fit lost accuracy and was discarded.
+
+### Reproduce the candidate
+
+Use the CUDA training environment and the artifact directory configured in
+`experiments/vsa-memory/bench_eval.py`. It must contain the cured Champion
+training checkpoint, tx640 teacher, tokenizer and Sci-Fi data. Use an empty
+destination for training. Run the scoring command on the original bridge too
+for a paired comparison.
+
+```bash
+art=$HOME/gbllm-spark/training/artifacts
+out=target/refine/distill
+rom=target/gbllm-refined-e27
+PYTHONPATH=training python experiments/vsa-memory/refine_champion.py "$out"
+cargo build --release -p gbf-bench --bin moe-quality-gate --bin verify-interactive-subword
+python experiments/vsa-memory/score_champion.py "$out" "$art/ds_scifi_1024/val.npy"
+for prompt in "Deep in the forest" "The ancient dragon" "The wizard cast" "The robot opened" "A spaceship landed"; do
+  target/release/verify-interactive-subword "$out/ckpt" "$art/scifi_bpe_1024.json" 24 "$prompt"
+done
+cargo run --release -p gbf-cli -- compile --profile interactive-subword-dmg \
+  --checkpoint-export "$out/ckpt" --tokenizer "$art/scifi_bpe_1024.json" \
+  --tokens 24 --top-k 4 --temperature 0.6 --rng-seed 0x5EED --out "$rom"
+bash scripts/review/scifi-champion-b5-e27-acceptance/verify.sh \
+  "$rom/rom.gb" "$rom/rom.sym" "$rom/joy" --refined
+```
+
+The refined JOYP fixture pins this run's IDs, page, caret and 8.80 second
+steady limit. Independently trained checkpoints may sample different text.
+
 ## Faster integer normalization and projections
 
 Rebuilding the same Champion checkpoint with register-based normalization

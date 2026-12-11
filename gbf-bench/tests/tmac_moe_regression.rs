@@ -206,6 +206,11 @@ fn run_poisoned_sram_one_token_gate(
     );
     let pg = rom.layout.paged.expect("paged layout");
     assert_eq!(
+        emu.peek_range(pg.best_logit, 3).unwrap(),
+        trace.topk_heap[0].logit.to_le_bytes()[..3],
+        "best logit must match the last occupied sorted heap slot"
+    );
+    assert_eq!(
         usize::from(emu.peek(pg.heap_count).expect("heap count")),
         trace.topk_heap.len()
     );
@@ -635,6 +640,13 @@ fn norm_and_projection_rounding_saturation_and_wide_scales_match_device() {
     // For r=2,120,000 the first search probe T[64] = 1016*r exceeds
     // 2^31. A byte-swapped clamp would accept bit 6 instead of rejecting it.
     embedding[2 * d..3 * d].fill(2_120_000.0 / 32.0);
+    // Exercise both boundaries of the word-square path. 255*255*2
+    // requires all 17 cross-term bits, and the sum spans more than u32.
+    for (i, raw) in [2047, 2048, 65535, 65536].into_iter().enumerate() {
+        let start = (3 + i) * d;
+        embedding[start..start + d].fill(raw as f32 / 32.0);
+        embedding[start] *= -1.0;
+    }
     let ck = StateCheckpoint::new(
         t,
         embedding,
@@ -656,13 +668,26 @@ fn norm_and_projection_rounding_saturation_and_wide_scales_match_device() {
     let large = model.forward(2, &mut model.zero_state());
     assert_eq!(large.block0_norm_act, vec![144; d]);
     assert!(trace.block0_down_acc[0] * 255 >= 1 << 23);
-    let cases = [
-        (0, 0, model.zero_state()),
-        (1, 1, model.zero_state()),
-        (2, 2, model.zero_state()),
-    ];
+    let cases = (0..7)
+        .map(|id| (0, id, model.zero_state()))
+        .collect::<Vec<_>>();
     for lowering in [WeightLowering::TmacPacked, WeightLowering::V3] {
         let report = run_state_rom_gate_lowered(&model, &cases, lowering).unwrap();
         assert!(report.all_byte_exact, "{lowering:?}: {:?}", report.runs);
     }
+}
+
+#[test]
+fn sram_topk_keeps_lowest_ids_across_pages_when_all_logits_tie() {
+    use gbf_kernel::state_model_ref::synthetic_state_checkpoint_with;
+    let ck = synthetic_state_checkpoint_with(StateTopology::D1024_DENSE, 0x7030);
+    let mut model = IntStateLoweredModel::lower(&ck).unwrap();
+    model.head_i8.fill(0);
+    let rom = build_state_one_token_rom_with_paged_head_storage(
+        &model,
+        WeightLowering::TmacPacked,
+        PagedHeadStorage::SramFull,
+    )
+    .unwrap();
+    run_poisoned_sram_one_token_gate(&rom, &model, 7);
 }

@@ -1135,6 +1135,62 @@ fn emit_udiv16_odd(asm: &mut ModelAsm, odd: u16) {
     asm.i(Instr::Ret { cond: None });
 }
 
+/// Accumulate (256*D + E)^2 using the first two pages of the direct
+/// square table for E² and D². Only the cross term needs a multiply.
+/// The full 17 bits of 2*D*E contribute at byte offset one.
+fn emit_square_word(asm: &mut ModelAsm) {
+    let page = (SQ2048_BANK_ADDR >> 8) as u8;
+    asm.i(Instr::Push {
+        src: Reg16Stack::DE,
+    });
+    ld_rr(asm, Reg8::A, Reg8::D);
+    ld_r_imm(asm, Reg8::D, 0);
+    asm.call("mul16x8");
+    asm.i(Instr::AddHl { src: Reg16Data::HL });
+    asm.i(Instr::Rl {
+        target: CbTarget::Reg(Reg8::C),
+    });
+    ld_rr(asm, Reg8::B, Reg8::H);
+    ld_rr(asm, Reg8::A, Reg8::L);
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::DE,
+    });
+    // Add the cross term C:B:A to the upper three bytes of D²:E².
+    // All intervening LD instructions preserve the carry chain.
+    ld_rr(asm, Reg8::L, Reg8::E);
+    ld_r_imm(asm, Reg8::H, page + 1);
+    asm.i(Instr::AddA {
+        src: AluSrc8::HlIndirect,
+    });
+    ld_rr(asm, Reg8::E, Reg8::A);
+    ld_r_imm(asm, Reg8::H, page);
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    ld_rr(asm, Reg8::L, Reg8::D);
+    ld_rr(asm, Reg8::D, Reg8::A);
+    for (reg, high) in [(Reg8::B, page), (Reg8::C, page + 1)] {
+        ld_r_imm(asm, Reg8::H, high);
+        ld_rr(asm, Reg8::A, reg);
+        asm.i(Instr::AdcA {
+            src: AluSrc8::HlIndirect,
+        });
+        ld_rr(asm, reg, Reg8::A);
+    }
+    ld16(asm, Reg16Data::HL, NORM_SS7);
+    for (i, reg) in [Reg8::D, Reg8::E, Reg8::B, Reg8::C].into_iter().enumerate() {
+        asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+        let src = AluSrc8::Reg(reg);
+        asm.i(if i == 0 {
+            Instr::AddA { src }
+        } else {
+            Instr::AdcA { src }
+        });
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+    }
+    carry_ripple(asm, NORM_SS7 + 4, 3);
+}
+
 /// `norm24`: X (i24 x d_model at `l.x`) -> ACT (u8 zp128 x d_model), the
 /// canonical integer norm+activation-quant on the widened residual.
 /// `mean = floor(ss / d_model)` runs as `>> k` for the power-of-two factor
@@ -1241,12 +1297,12 @@ fn emit_norm_quant24(
         asm.i(Instr::OrA {
             src: AluSrc8::Reg(Reg8::A),
         });
-        asm.jr(Some(Cond::NZ), "n24_sq_slow");
+        asm.jp(Some(Cond::NZ), "n24_sq_slow");
         ld_rr(asm, Reg8::A, Reg8::D);
         asm.i(Instr::CpA {
             src: AluSrc8::Imm(8),
         });
-        asm.jr(Some(Cond::NC), "n24_sq_slow");
+        asm.jr(Some(Cond::NC), "n24_sq_word");
         // H = 0x60 + 4 * D, L = E; read sq[0..3] via `inc h`.
         asm.i(Instr::AddA {
             src: AluSrc8::Reg(Reg8::A),
@@ -1281,6 +1337,9 @@ fn emit_norm_quant24(
         });
         a_to(asm, NORM_SS7 + 2);
         carry_ripple(asm, NORM_SS7 + 3, 4);
+        asm.jp(None, "n24_sq_done");
+        asm.label("n24_sq_word");
+        emit_square_word(asm);
         asm.jp(None, "n24_sq_done");
         asm.label("n24_sq_slow");
     }
@@ -6591,6 +6650,88 @@ fn emit_argmax_fold_pg(asm: &mut ModelAsm, l: &StateWramLayout) {
     asm.i(Instr::Ret { cond: None });
 }
 
+/// Scan the complete SRAM head once in ascending ID order. The sorted
+/// heap already contains the argmax in its last occupied slot. After k
+/// offers the heap is full, so a candidate with a strictly smaller signed
+/// high byte than slot zero cannot enter it. Delegate equal high bytes to
+/// the normal comparator for the remaining bytes and ID tie break.
+fn emit_sram_topk(asm: &mut ModelAsm, l: &StateWramLayout, k: u8) {
+    let pg = l.paged.expect("paged layout");
+    let vocab = l.topology.vocab as u16;
+    debug_assert!((1..=vocab).contains(&u16::from(k)));
+    asm.label("sram_topk");
+    ld16(asm, Reg16Data::HL, SRAM_FULL_LOGITS_BASE + 2);
+    ld16(asm, Reg16Data::DE, 0);
+    // B caches the sign-flipped worst high byte. It is refreshed after
+    // every offer and only used once at least k candidates have passed.
+    asm.label("sram_candidate");
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::NZ), "sram_full");
+    ld_rr(asm, Reg8::A, Reg8::E);
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(k),
+    });
+    asm.jr(Some(Cond::C), "sram_offer");
+    asm.label("sram_full");
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    asm.i(Instr::XorA {
+        src: AluSrc8::Imm(0x80),
+    });
+    asm.i(Instr::CpA {
+        src: AluSrc8::Reg(Reg8::B),
+    });
+    asm.jr(Some(Cond::C), "sram_next");
+    asm.label("sram_offer");
+    asm.i(Instr::Push {
+        src: Reg16Stack::HL,
+    });
+    asm.i(Instr::Push {
+        src: Reg16Stack::DE,
+    });
+    for offset in (0..3).rev() {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hld,
+        });
+        a_to(asm, pg.cand_logit + offset);
+    }
+    ld_rr(asm, Reg8::A, Reg8::E);
+    a_to(asm, pg.cand_id);
+    ld_rr(asm, Reg8::A, Reg8::D);
+    a_to(asm, pg.cand_id + 1);
+    asm.call("heap_offer_one");
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::DE,
+    });
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::HL,
+    });
+    a_from(asm, pg.heap_logit + 2);
+    asm.i(Instr::XorA {
+        src: AluSrc8::Imm(0x80),
+    });
+    ld_rr(asm, Reg8::B, Reg8::A);
+    asm.label("sram_next");
+    for _ in 0..3 {
+        asm.i(Instr::Inc16 { dst: Reg16Data::HL });
+    }
+    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+    for (reg, byte) in [(Reg8::E, vocab as u8), (Reg8::D, (vocab >> 8) as u8)] {
+        ld_rr(asm, Reg8::A, reg);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(byte),
+        });
+        asm.jr(Some(Cond::NZ), "sram_candidate");
+    }
+    let best = u16::from(k - 1);
+    mem_copy(asm, pg.argmax16, pg.heap_id + 2 * best, 2);
+    mem_copy(asm, pg.best_logit, pg.heap_logit + 3 * best, 3);
+    asm.i(Instr::Ret { cond: None });
+    emit_heap_offer_one(asm, l, k);
+}
+
 /// `heap_offer_pg`: offer each of the current output-page's `pg_len` logits to
 /// the running top-k heap (`paged.heap_logit` / `paged.heap_id`, count at
 /// `paged.heap_count`), retaining the `k` entries best under the sampler total
@@ -10053,8 +10194,8 @@ pub(crate) fn emit_forward_final_head(asm: &mut ModelAsm, plan: &StateRomPlan) {
 
 /// Emit the paged head/argmax epilogue. `WramStreamed` keeps the legacy
 /// page-at-a-time construction. `SramFull` first materializes the lossless full
-/// i24 vector with lane-outer loop order, then copies each page back through
-/// the same WRAM fold routines. Both leave the final page resident at
+/// i24 vector with lane-outer loop order, then scans SRAM directly.
+/// Both leave the final page resident at
 /// [`StateWramLayout::logits`], the argmax at `paged.argmax16`, and the same
 /// sorted heap ready for `sample_paged`.
 fn emit_state_paged_epilogue(asm: &mut ModelAsm, plan: &StateRomPlan) {
@@ -10151,24 +10292,18 @@ fn emit_state_paged_epilogue(asm: &mut ModelAsm, plan: &StateRomPlan) {
                     }
                 }
             }
-            // Reuse the established fold machinery verbatim. Copying in page
-            // order also preserves the token-end contract: the final page is
-            // resident in the legacy WRAM logit page.
-            for page in 0..plan.n_logit_pages {
-                let base_id = (page * crate::state_model_ref::LOGIT_PAGE_IDS) as u16;
-                let page_len = ((page + 1) * crate::state_model_ref::LOGIT_PAGE_IDS)
-                    .min(t.vocab)
-                    .saturating_sub(page * crate::state_model_ref::LOGIT_PAGE_IDS);
-                emit_paged_fold_metadata(asm, pg, page, page_len, base_id);
-                emit_copy16(
-                    asm,
-                    SRAM_FULL_LOGITS_BASE + 3 * base_id,
-                    l.logits,
-                    3 * page_len,
-                );
-                asm.call("argmax_fold_pg");
-                asm.call("heap_offer_pg");
-            }
+            asm.call("sram_topk");
+            // Preserve the audit page and metadata at the token boundary.
+            let page = plan.n_logit_pages - 1;
+            let base_id = page * crate::state_model_ref::LOGIT_PAGE_IDS;
+            let page_len = t.vocab - base_id;
+            emit_paged_fold_metadata(asm, pg, page, page_len, base_id as u16);
+            emit_copy16(
+                asm,
+                SRAM_FULL_LOGITS_BASE + 3 * base_id as u16,
+                l.logits,
+                3 * page_len,
+            );
         }
     }
     // finalize + argmax id -> S_ARGMAX_ADDR low byte (charset feedback) and the
@@ -10320,9 +10455,14 @@ pub(crate) fn emit_state_routines_and_tables(
                     }
                 }
             }
-            emit_argmax_fold_pg(asm, l);
             let heap_k = paged_heap_k(t, sampler);
-            emit_heap_offer_pg(asm, l, heap_k);
+            match plan.paged_head_storage {
+                PagedHeadStorage::WramStreamed => {
+                    emit_argmax_fold_pg(asm, l);
+                    emit_heap_offer_pg(asm, l, heap_k);
+                }
+                PagedHeadStorage::SramFull => emit_sram_topk(asm, l, heap_k),
+            }
             if let Some(cfg) = sampler {
                 emit_rng_step(asm);
                 emit_smp_weight(asm, cfg.scale_q16());

@@ -44,6 +44,9 @@ pub const HOPFIELD_HRAM_Q: u8 = 0x80;
 /// Largest per-head key byte count the HRAM query copy and the u8 `2 * pop`
 /// score index support.
 const MAX_HEAD_KEY_BYTES: usize = 15;
+const MAX_CACHE_SLOTS: usize = 128;
+// emit_head_pass doubles the remainder in u24 before subtracting den << 8.
+const _: () = assert!(MAX_CACHE_SLOTS * 255 * 2 < 1 << 16);
 /// Scalar scratch bytes appended to the Hopfield WRAM region.
 const SCRATCH_SCALARS: usize = 48;
 
@@ -59,14 +62,8 @@ const S_BIAS: u16 = 9; // u16 pointer: recency bias row
 const S_SCORE: u16 = 11; // u16 pointer: score table
 const S_OUT: u16 = 13; // u16 pointer: r_i8 output cursor
 const S_J: u16 = 15; // normalize channel counter
-const S_NU: u16 = 16; // u24 division remainder
-const S_DS: u16 = 19; // u24 shifted divisor
-const S_Q: u16 = 22; // quotient
 const S_NEG: u16 = 23; // sign flag
 const S_ACCP: u16 = 24; // u16 pointer: accumulator cursor
-const S_PX: u16 = 26; // mul16 x (u16)
-const S_PY: u16 = 28; // mul16 y (u16)
-const S_M: u16 = 30; // u32 product
 /// Row count consumed by ROM0 `hop_mv_d` (`TmacTileRows::Mem`).
 const S_ROWS: u16 = 34;
 const S_DOTP: u16 = 35; // u16 pointer: dot cursor
@@ -243,7 +240,7 @@ pub(crate) fn validate_device_support(
             format!("val_dim {} must be a multiple of 4 in 4..=64", g.val_dim),
         ),
         (
-            (1..=128).contains(&g.cache_len),
+            (1..=MAX_CACHE_SLOTS).contains(&g.cache_len),
             format!(
                 "cache_len {} outside 1..=128 (two 64-slot SRAM banks)",
                 g.cache_len
@@ -577,7 +574,7 @@ pub(crate) fn build_hopfield_bank(
         ret(a);
     }
 
-    emit_bank_arith(a, &hw);
+    emit_bank_arith(a);
 
     // --- V quantize: l.acc dots -> vr (signed Int8 codes) ---
     a.label("hb_quant_v");
@@ -808,10 +805,9 @@ pub(crate) fn build_hopfield_bank(
     Ok(bytes)
 }
 
-/// Shared bank arithmetic: `hb_mul8` (quarter squares), `hb_mul16`, and the
+/// Shared bank arithmetic: `hb_mul8` (quarter squares) and the
 /// exact RNE projection epilogue `hb_proj`.
-fn emit_bank_arith(a: &mut ModelAsm, hw: &HopfieldWram) {
-    let s = |off: u16| hw.s(off);
+fn emit_bank_arith(a: &mut ModelAsm) {
     // hb_mul8: B = x, C = y -> DE = x * y = Q[x + y] - R[x + ~y]; clobbers A, HL.
     a.label("hb_mul8");
     ld_rr(a, RA, RB);
@@ -841,37 +837,6 @@ fn emit_bank_arith(a: &mut ModelAsm, hw: &HopfieldWram) {
     ld_rr(a, RD, RA);
     ret(a);
 
-    // hb_mul16: M = PX * PY (u32).
-    a.label("hb_mul16");
-    for (px, py, store) in [
-        (S_PX, S_PY, Some(S_M)),
-        (S_PX + 1, S_PY + 1, Some(S_M + 2)),
-        (S_PX + 1, S_PY, None),
-        (S_PX, S_PY + 1, None),
-    ] {
-        a_from(a, s(px));
-        ld_rr(a, RB, RA);
-        a_from(a, s(py));
-        ld_rr(a, RC, RA);
-        a.call("hb_mul8");
-        match store {
-            Some(m) => st16_mem(a, s(m), RE, RD),
-            None => {
-                ld16(a, Reg16Data::HL, s(S_M + 1));
-                ld_r_hl(a, RA);
-                add(a, r(RE));
-                ld_ind_a(a, Reg16Addr::Hli);
-                ld_r_hl(a, RA);
-                adc(a, r(RD));
-                ld_ind_a(a, Reg16Addr::Hli);
-                ld_r_hl(a, RA);
-                adc(a, imm(0));
-                ld_hl_r(a, RA);
-            }
-        }
-    }
-    ret(a);
-
     // hb_proj: HL -> i16 dot, DE -> u16 Q8.8 scale; A = signed Int8 code
     //   p = sign(dot) * min(127, rne(|dot| * scale / 256)).
     a.label("hb_proj");
@@ -879,19 +844,17 @@ fn emit_bank_arith(a: &mut ModelAsm, hw: &HopfieldWram) {
     ld_rr(a, RC, RA);
     ld_r_hl(a, RB);
     ld_a_ind(a, Reg16Addr::DE);
-    a_to(a, s(S_PY));
+    ld_rr(a, RL, RA);
     inc16(a, Reg16Data::DE);
     ld_a_ind(a, Reg16Addr::DE);
-    a_to(a, s(S_PY + 1));
-    xor(a, r(RA));
-    a_to(a, s(S_NEG));
+    ld_rr(a, RH, RA);
+    // HL = scale. Take the magnitude in BC and save the sign in flags.
     a.i(Instr::Bit {
         bit: BitIndex::B7,
         target: CbTarget::Reg(RB),
     });
+    push(a, Reg16Stack::AF);
     a.jr(Some(Cond::Z), "hb_pj_pos");
-    ld_r_imm(a, RA, 1);
-    a_to(a, s(S_NEG));
     xor(a, r(RA));
     sub(a, r(RC));
     ld_rr(a, RC, RA);
@@ -899,25 +862,45 @@ fn emit_bank_arith(a: &mut ModelAsm, hw: &HopfieldWram) {
     sbc(a, r(RB));
     ld_rr(a, RB, RA);
     a.label("hb_pj_pos");
-    st16_mem(a, s(S_PX), RC, RB);
-    a.call("hb_mul16");
-    a_from(a, s(S_M + 3));
-    ld_rr(a, RB, RA);
-    a_from(a, s(S_M + 2));
-    or(a, r(RB));
+    // Arrange byte multiplier in B, word in H:C. If neither operand
+    // fits a byte, the product is at least 65536 and always saturates.
+    ld_rr(a, RA, RH);
+    or(a, r(RA));
+    a.jr(Some(Cond::NZ), "hb_pj_wide");
+    ld_rr(a, RH, RB);
+    ld_rr(a, RB, RL);
+    a.jr(None, "hb_pj_mul");
+    a.label("hb_pj_wide");
+    ld_rr(a, RA, RB);
+    or(a, r(RA));
     a.jr(Some(Cond::NZ), "hb_pj_sat");
-    // mag >= 127.5 * 256 = $7F80 saturates (and so does the even tie at 127.5).
-    a_from(a, s(S_M + 1));
-    cp(a, imm(0x7F));
-    a.jr(Some(Cond::C), "hb_pj_nosat");
+    ld_rr(a, RB, RC);
+    ld_rr(a, RC, RL);
+    a.label("hb_pj_mul");
+    push(a, Reg16Stack::HL);
+    a.call("hb_mul8");
+    pop(a, Reg16Stack::HL);
+    ld_rr(a, RA, RH);
+    or(a, r(RA));
+    a.jr(Some(Cond::Z), "hb_pj_round");
+    ld_rr(a, RC, RH);
+    push(a, Reg16Stack::DE);
+    a.call("hb_mul8");
+    pop(a, Reg16Stack::HL);
+    ld_rr(a, RA, RD);
+    or(a, r(RA));
     a.jr(Some(Cond::NZ), "hb_pj_sat");
-    a_from(a, s(S_M));
-    cp(a, imm(0x80));
+    ld_rr(a, RA, RE);
+    add(a, r(RH));
+    a.jr(Some(Cond::C), "hb_pj_sat");
+    ld_rr(a, RD, RA);
+    ld_rr(a, RE, RL);
+    a.label("hb_pj_round");
+    ld_rr(a, RA, RD);
+    cp(a, imm(127));
     a.jr(Some(Cond::NC), "hb_pj_sat");
-    a.label("hb_pj_nosat");
-    a_from(a, s(S_M + 1));
-    ld_rr(a, RB, RA); // base
-    a_from(a, s(S_M)); // rem
+    ld_rr(a, RB, RD);
+    ld_rr(a, RA, RE);
     cp(a, imm(0x81));
     a.jr(Some(Cond::NC), "hb_pj_up");
     cp(a, imm(0x80));
@@ -936,8 +919,7 @@ fn emit_bank_arith(a: &mut ModelAsm, hw: &HopfieldWram) {
     ld_r_imm(a, RA, 127);
     a.label("hb_pj_sign");
     ld_rr(a, RB, RA);
-    a_from(a, s(S_NEG));
-    or(a, r(RA));
+    pop(a, Reg16Stack::AF);
     ld_rr(a, RA, RB);
     a.i(Instr::Ret {
         cond: Some(Cond::Z),
@@ -1207,73 +1189,37 @@ fn emit_head_pass(
     adc(a, imm(0));
     ld_rr(a, RE, RA);
     a.label("hb_nl_npos");
-    ld_rr(a, RA, RC);
-    a_to(a, s(S_NU));
-    ld_rr(a, RA, RB);
-    a_to(a, s(S_NU + 1));
-    ld_rr(a, RA, RE);
-    a_to(a, s(S_NU + 2));
-    // DS = D << 6 = den << 7
-    ld16_mem(a, RL, RH, s(S_DEN));
-    ld_rr(a, RA, RH);
-    a.i(Instr::Srl {
-        target: CbTarget::Reg(RA),
-    });
-    a_to(a, s(S_DS + 2));
+    // Divide U by 2*den. Double E:HL seven times and conditionally
+    // subtract den<<8 = (2*den)<<7 each time. The low bits freed by
+    // shifting collect quotient bits. They cannot affect a comparison
+    // because the divisor is byte-aligned. U < 128*(2*den), and even
+    // twice (32640<<8) fits u24. At the end L & 127 is the quotient.
+    ld_rr(a, RH, RB);
+    ld_rr(a, RL, RC);
+    ld16_mem(a, RC, RB, s(S_DEN));
+    for _ in 0..7 {
+        let skip = a.fresh("hb_div_skip");
+        add_hl_hl(a, 1);
+        a.i(Instr::Rl {
+            target: CbTarget::Reg(RE),
+        });
+        ld_rr(a, RA, RH);
+        sub(a, r(RC));
+        ld_rr(a, RD, RA);
+        ld_rr(a, RA, RE);
+        sbc(a, r(RB));
+        a.jr(Some(Cond::C), &skip);
+        ld_rr(a, RE, RA);
+        ld_rr(a, RH, RD);
+        inc(a, RL);
+        a.label(&skip);
+    }
     ld_rr(a, RA, RL);
-    a.i(Instr::Rra);
-    a_to(a, s(S_DS + 1));
-    ld_r_imm(a, RA, 0);
-    a.i(Instr::Rra);
-    a_to(a, s(S_DS));
-    xor(a, r(RA));
-    a_to(a, s(S_Q));
-    ld_r_imm(a, RB, 7);
-    a.label("hb_dl");
-    ld16(a, Reg16Data::HL, s(S_DS));
-    a_from(a, s(S_NU));
-    sub(a, HLI);
+    a.i(Instr::AndA { src: imm(127) });
     ld_rr(a, RC, RA);
-    inc16(a, Reg16Data::HL);
-    a_from(a, s(S_NU + 1));
-    sbc(a, HLI);
-    ld_rr(a, RD, RA);
-    inc16(a, Reg16Data::HL);
-    a_from(a, s(S_NU + 2));
-    sbc(a, HLI);
-    ld_rr(a, RE, RA);
-    a.jr(Some(Cond::C), "hb_dl_lt");
-    ld_rr(a, RA, RC);
-    a_to(a, s(S_NU));
-    ld_rr(a, RA, RD);
-    a_to(a, s(S_NU + 1));
-    ld_rr(a, RA, RE);
-    a_to(a, s(S_NU + 2));
-    a.i(Instr::Scf);
-    a.jr(None, "hb_dl_bit");
-    a.label("hb_dl_lt");
-    a.i(Instr::Ccf);
-    a.label("hb_dl_bit");
-    a_from(a, s(S_Q));
-    a.i(Instr::Rla);
-    a_to(a, s(S_Q));
-    ld16(a, Reg16Data::HL, s(S_DS + 2));
-    a.i(Instr::Srl {
-        target: CbTarget::HlIndirect,
-    });
-    dec16(a, Reg16Data::HL);
-    a.i(Instr::Rr {
-        target: CbTarget::HlIndirect,
-    });
-    dec16(a, Reg16Data::HL);
-    a.i(Instr::Rr {
-        target: CbTarget::HlIndirect,
-    });
-    dec(a, RB);
-    a.jr(Some(Cond::NZ), "hb_dl");
     a_from(a, s(S_NEG));
     or(a, r(RA));
-    a_from(a, s(S_Q));
+    ld_rr(a, RA, RC);
     a.jr(Some(Cond::Z), "hb_nl_store");
     a.i(Instr::Cpl);
     inc(a, RA);
