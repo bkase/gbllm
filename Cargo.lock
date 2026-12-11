@@ -2295,6 +2295,7 @@ dependencies = [
 name = "gbf-bench"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gbf-abi",
  "gbf-artifact",
  "gbf-codegen",

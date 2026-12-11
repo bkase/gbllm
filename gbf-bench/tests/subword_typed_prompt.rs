@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use gbf_bench::one_token::DMG_M_CYCLES_PER_SECOND;
 use gbf_bench::stateful::{id_to_char, load_state_checkpoint};
 use gbf_bench::subword_demo::{
-    expected_subword_transcript_bg, run_typed_subword_shell_session, subword_font_tiles,
-    subword_typing_script,
+    expected_subword_transcript_bg, oracle_story_text, oracle_story_tiles, read_oracle_story,
+    run_typed_subword_shell_session, subword_font_tiles, subword_typing_script,
 };
 use gbf_data::bpe::{BpeModel, pretokenize};
 use gbf_emu::{
@@ -16,9 +16,12 @@ use gbf_emu::{
     Predicate, RunOutcome, TrapAction, TrapKind,
 };
 use gbf_hw::joypad::Button;
+use gbf_kernel::asm_impl_shell::oracle::{
+    ORACLE_STATE_DONE, ORACLE_STATE_TYPING, ORACLE_STORY_COLS, oracle_story_layout,
+};
 use gbf_kernel::asm_impl_shell::{
-    BG_MAP_BASE, BG_MAP_STRIDE, PROMPT_ROW, SHELL_PROMPT_CAP, SUBWORD_CURSOR_TILE,
-    SUBWORD_KEY_BYTES, SUBWORD_SPACE_BYTE, TRANSCRIPT_COLS, build_state_subword_shell_rom,
+    SHELL_PROMPT_CAP, SUBWORD_CURSOR_TILE, SUBWORD_KEY_BYTES, SUBWORD_SPACE_BYTE, TRANSCRIPT_COLS,
+    build_state_subword_shell_rom,
 };
 use gbf_kernel::decode::SamplerConfig;
 use gbf_kernel::state_model_ref::{
@@ -198,16 +201,13 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
             .expect("read prompt after backspace"),
         b"AA"
     );
-    let prompt_bg = BG_MAP_BASE + u16::from(PROMPT_ROW) * BG_MAP_STRIDE;
-    let row_after_backspace = emu
-        .peek_range(prompt_bg, usize::from(TRANSCRIPT_COLS))
-        .expect("read prompt row after backspace");
-    assert_eq!(&row_after_backspace[..2], b"AA");
+    let page_after_backspace = read_oracle_story(&emu).expect("read story page");
+    assert_eq!(&page_after_backspace[..2], b"AA");
     assert!(
-        row_after_backspace[2..]
+        page_after_backspace[2..ORACLE_STORY_COLS]
             .iter()
             .all(|&tile| tile == SUBWORD_SPACE_BYTE),
-        "B must erase the deleted prompt glyph"
+        "B must re-lay the page without the deleted glyph"
     );
 
     for _ in 0..19 {
@@ -224,10 +224,14 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
             .expect("read capped prompt"),
         vec![b'A'; usize::from(SHELL_PROMPT_CAP)]
     );
+    // Twenty letters are one 20-character run: an 18-column hard break.
+    let full_page = read_oracle_story(&emu).expect("read full prompt page");
+    let expected = oracle_story_layout([vec![b'A'; usize::from(SHELL_PROMPT_CAP)].as_slice()]);
     assert_eq!(
-        emu.peek_range(prompt_bg, usize::from(TRANSCRIPT_COLS))
-            .expect("read full prompt row"),
-        vec![b'A'; usize::from(SHELL_PROMPT_CAP)]
+        &full_page[..2 * ORACLE_STORY_COLS],
+        &oracle_story_tiles(&expected)[..2 * ORACLE_STORY_COLS],
+        "typed prompt wraps on the story page: {:?}",
+        oracle_story_text(&full_page)
     );
 
     // Submit and cross a real generated-token boundary, then prove the same
@@ -264,11 +268,12 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
         budget,
         "one-token generation done",
     );
-    run_past_to(
-        &mut emu,
-        rom.idle_pc,
-        budget,
-        "post-generation keyboard idle",
+    run_past_to(&mut emu, rom.idle_pc, budget, "THE END idle");
+    let story_at_end = read_oracle_story(&emu).expect("read finished story");
+    assert_eq!(
+        emu.peek(rom.oracle_wram.state).expect("read ui state"),
+        ORACLE_STATE_DONE,
+        "THE END holds the story until START"
     );
     assert_eq!(
         emu.peek(rom.prompt_byte_len_addr)
@@ -280,12 +285,23 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
             .expect("read reset token length"),
         0
     );
+    // A on THE END does not type: only START begins a new story.
+    tap_at_idle(&mut emu, rom.idle_pc, Button::A, budget);
+    assert_eq!(emu.peek(rom.prompt_byte_len_addr).expect("plen"), 0);
+    assert_eq!(read_oracle_story(&emu).expect("story"), story_at_end);
+    tap_at_idle(&mut emu, rom.idle_pc, Button::Start, budget);
+    let mut frames = 0;
+    while emu.peek(rom.oracle_wram.state).expect("read ui state") != ORACLE_STATE_TYPING {
+        run_past_to(&mut emu, rom.idle_pc, budget, "new-story transition");
+        frames += 1;
+        assert!(frames < 240, "THE END did not return to typing");
+    }
+    let fresh = read_oracle_story(&emu).expect("read fresh page");
     assert!(
-        emu.peek_range(prompt_bg, usize::from(TRANSCRIPT_COLS))
-            .expect("read reset prompt row")
+        fresh[..3 * ORACLE_STORY_COLS]
             .iter()
             .all(|&tile| tile == SUBWORD_SPACE_BYTE),
-        "generation completion must clear the entire input row"
+        "the new story page starts blank above the hints"
     );
 
     tap_at_idle(&mut emu, rom.idle_pc, Button::A, budget);
@@ -299,15 +315,13 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
             .expect("read reused prompt byte"),
         b'A'
     );
-    let reused_row = emu
-        .peek_range(prompt_bg, usize::from(TRANSCRIPT_COLS))
-        .expect("read reused prompt row");
-    assert_eq!(reused_row[0], b'A');
+    let reused = read_oracle_story(&emu).expect("read reused page");
+    assert_eq!(reused[0], b'A');
     assert!(
-        reused_row[1..]
+        reused[1..ORACLE_STORY_COLS]
             .iter()
             .all(|&tile| tile == SUBWORD_SPACE_BYTE),
-        "fresh input row must contain only the new byte"
+        "fresh story line must contain only the new byte"
     );
 }
 
@@ -359,7 +373,9 @@ fn joypad_typed_prompt_bpe_and_u16_generation_match_host_exactly() {
         "ROM initializes its own RNG seed"
     );
     assert!(result.prompt_bytes_match, "JOYP-entered WRAM bytes drifted");
-    assert!(result.prompt_echo_ok, "visible ASCII prompt echo drifted");
+    assert!(result.prompt_echo_ok, "story-page prompt layout drifted");
+    assert!(result.keyboard_window_ok, "window keyboard drifted");
+    assert!(result.the_end_ok, "THE END did not hold the story");
     assert_eq!(result.device_prompt_ids, result.host_prompt_ids);
     assert!(
         result.device_prompt_ids.iter().any(|&id| id > 255),

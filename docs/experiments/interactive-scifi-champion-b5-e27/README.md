@@ -1,0 +1,131 @@
+# Interactive Sci-Fi & Fantasy 5-Block E=27 Split-Head L128 Hopfield Cartridge (506 / 512 ROM Banks)
+
+> **Status: verified end-to-end production-style ROM artifact with the "Pocket Oracle" UI, deployed integer quality gate, 5-prompt bit-exact host-vs-ROM parity (token IDs and the whole VRAM story page), JOYP-only `gbf-debug` acceptance, and a real emulator-recorded DMG video.**
+
+This cartridge replaces the 6th FFN block of the previous 27-expert MoE flagship with **Extended Shift-Based Decays** (`[128, 224, 248, 252]` -> half-lives `21.8` & `44.0` tokens) and a **Mid-Stack Split-Head Dual-Read 128-Token Binary-Key Modern Hopfield Cache** (2 recency-biased heads + 2 zero-bias pure-content heads, written after block 2, read at blocks 2 & 4 in 32 KiB MBC5 SRAM banks 1–2).
+
+Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block Champion delivers **both** dramatically higher intelligence (**`-0.140 nats`** carried Hard-QAT CE, **`-0.0625 bpb`** deployed Game Boy integer quality gate, **`-1.444 nats`** mid-range entity recall) **and** faster steady generation (**`9.855 s/token`** mean with the animated UI vs `10.611 s/token` on a stock 4.194 MHz DMG) in **`506 / 512` ROM banks** (all **6/6 generated `POP`-stream head tiles**).
+
+![Game Boy DMG framebuffer at THE END after JOYP prompt entry "Deep in the forest" and 24-token generation](framebuffer.png)
+
+## Pocket Oracle UI
+
+Design: [`experiments/vsa-memory/ui_ux_fable_design.md`](../../../experiments/vsa-memory/ui_ux_fable_design.md) (layout, tiles, choreography) and [`experiments/vsa-memory/ui_ux_arch_spec.md`](../../../experiments/vsa-memory/ui_ux_arch_spec.md) (ordinary-stack 16 Hz service, bounded PPU commits). Implementation: `gbf-kernel/src/asm_impl_shell_oracle.rs` (UI bank + ROM0 `ui_tick`), poll sites in `asm_impl_state.rs` / `asm_impl_state_hopfield.rs`.
+
+**Video** (real `gbf-emu` frames of this `.gb`, JOYP-only, 640×576 H.264, 30 fps, 32.2 s): [`pocket-oracle-demo.mp4`](pocket-oracle-demo.mp4) · phase/clock log: [`pocket-oracle-demo-recording.txt`](pocket-oracle-demo-recording.txt)
+
+| Typing | Prefill (`READING 03/06`) | Generating (`WRITING 12/24`) | THE END |
+|---|---|---|---|
+| ![](keyframe_typing.png) | ![](keyframe_prefill.png) | ![](keyframe_generating.png) | ![](keyframe_done.png) |
+
+What ships:
+
+- **One framed story page (BG `$9800`).** You type straight onto the page; on START the prompt stays put and the continuation appends from your last character, so the screen always shows the whole story. Smart wrap (18 columns): when a later token extends an unfinished word past column 18 the word is carried to the next line, so words never split (`Deep in the forest` + `, a girl` -> `forest,` moves down). The LCD is never turned off after boot: every page/HUD write is a bounded VBlank/HBlank commit, so sprites, window and text never blink.
+- **Sliding window drawer (`WY`).** Typing: the 4×19 keyboard with an inverted key plus a pulsing OAM bracket, a live `nn/20` counter, a 1 px key dip, and a SCX "nope" shake. On START the keyboard slides out with Tok riding it, hint lines are erased, the neural console is painted while hidden, and it slides in.
+- **Neural console.** Tok the Star-Cat (16×16, 4 OAM: idle blink, reading glance, scanning visor with OBP0 pulse, landing cheer + THE END hops); the **27-expert Thought Constellation** (3×9 sockets: after each MoE block's router the forward pass publishes `EXPERT_SEL` and the routed-block count, and spark *k* lands on the exact expert block *k* routed to — 3 stars per intermediate prefill token, 5 per full pass); the **128 px Hopfield Memory Bar + Breathing Crystal + count** driven live by `valid_len` (non-Hopfield models count processed tokens); the **128 px Think Meter** driven by the 16 Hz service with a per-pass self-calibrated 8.8 fixed-point step; the **phase tab** `READING ww/TT` -> `WRITING gg/NN` -> `THE END gg/NN`.
+- **THE END** holds the finished story with stars twinkling on the frame chrome, Tok hopping and a blinking `START: NEW STORY`; START slides the console out, wipes the page top-to-bottom, restores hints and the keyboard (cursor back on `A`), and slides it in.
+- **Compute-time animation contract.** IE = IME = 0 throughout. The DMG timer free-runs at exactly 16 Hz (`TAC=$04`); ordinary-stack checkpoints (`ldh a,[IF] / bit 2,a / call nz,ui_tick`, 8 M-cycles on a miss) sit between T-MAC 32-row batches (zero added per-row cost: the row counter is re-batched), after every head tile / `chunk_run` chunk, and between norm/router/up/down/Hopfield routine calls. `ui_tick` (ROM0) preserves every register, never touches ROM/RAM bank registers, SP-relative data, model tensors, the Hopfield ring, `EXPERT_SEL` or the RNG, writes palettes every beat and at most one bounded HBlank/VBlank commit (≤ 2 OAM or ≤ 3 VRAM bytes, inline mode-3→mode-0 sync, avoiding the DMG OAM-corruption `inc hl` pattern). Median gap between checkpoints is 15k M-cycles; the worst gaps are ~125k (norm/up-epilogue) and ~174k (`advance_state`).
+
+## Play it
+
+Local compiled cartridge (`gbf-cli compile --profile interactive-subword-dmg`):
+
+```text
+artifacts/builds/gbllm-scifi-champion-b5-split128-e27-interactive.gb   # 20.42M params, 5 blk × 27 experts + L128 Hopfield, 506/512 banks, Pocket Oracle UI, 9.86 s/tok
+artifacts/builds/gbllm-scifi-moe-d192x27-interactive.gb                # Previous 6-blk E=27 baseline (rebuilt byte-identical: 9f5a7187...)
+```
+
+Cartridge requirements & controls:
+- **Cartridge**: 8 MiB `MBC5+RAM` with **32 KiB cartridge SRAM** (`$0149 = $03`, standard MBC5+RAM+BATTERY; SRAM bank 0 runs existing FFN/head scratch, banks 1–2 store the 128-slot power-of-2 strided Hopfield ring).
+- **Controls**: D-pad navigates the 4×19 ASCII keyboard, **A** types, **B** deletes, **START** tokenizes and generates 24 tokens (`top-k=4`, `T=0.6`, deterministic seed `0x5EED`); on **THE END**, **START** begins a new story.
+- **ROM layout**: `506 / 512` banks, `6 / 6` generated head tiles, bank-0 driver `11,984` bytes (`$0150..$3020`, below the `$3800` quarter-square tables), UI bank `6,359 / 16,384` bytes, tokenizer bank `3,833` bytes.
+- **ROM SHA-256**:
+
+```text
+c08df958c46c8bea636ddcde31d9df478e584ec3a64a5c698e07c98547dc93d9
+```
+
+## Head-to-Head Comparison (Stock 4.194 MHz DMG)
+
+| Metric | Previous Flagship E=27 (6-blk MT4) | **Champion E=27 (5-blk + L128 Split-Head Hopfield)** | Delta |
+|---|---:|---:|---:|
+| Parameters / Train Steps | 24.28M / 28,000 | **20.42M / 15,500** | -16% params / 55% steps |
+| Hard QAT carried `val_ce` / `bpb` | `1.9110` / `0.8943` | **`1.7708` / `0.8287`** | **`-0.1402 nats (-7.3% bpb)`** |
+| Hard QAT zero-state `fresh_ce` | `1.9807` | **`1.8521`** | **`-0.1286 nats`** |
+| Hard QAT entity recall `16–63` / `64–255` | `4.164` / `4.042` | **`2.720` / `3.231`** | **`-1.444` / `-0.811 nats`** |
+| **Deployed Game Boy Integer `bpb` (`moe-quality-gate`, 4,096 val tok)** | `0.9752` (`+0.0093` gap, `91.3%` agree) | **`0.9127` (`+0.0111` gap, `90.4%` agree, `0` wraps/clamps)** | **`-0.0625 bpb (-6.4%)`** |
+| ROM banks / Generated head tiles | `512 / 512` (`2 / 6` gen) | **`506 / 512` (`6 / 6` gen!)** | 6 spare banks + 4 extra fast tiles |
+| Cartridge SRAM | 8 KiB (`$0149=$02`) | 32 KiB (`$0149=$03`) | Standard MBC5 32 KiB RAM |
+| Final prompt prefill (full forward + logits) | `10.608 s` | **`9.728 s`** (with animated UI) | **`-0.880 s`** |
+| **Steady generated token (23 tokens, `"Deep in the forest"`)** | `10.611 s/tok` | **`9.855 s/tok`** (with animated UI) | **`-0.756 s/tok`** |
+
+## Pocket Oracle cost (same checkpoint, same JOYP inputs, `1,048,576` M-cycles/s)
+
+| Phase | Before (static shell) | **After (Pocket Oracle)** | Delta |
+|---|---:|---:|---:|
+| BPE encode (`18` bytes -> `6` tokens) | 515,237 M (0.491 s) | **515,250 M (0.491 s)** | +13 M |
+| Intermediate prefill tokens (state + blocks 0–2 + Hopfield write) | 4,487,519 – 4,679,673 M (4.280 – 4.463 s, tokens 0–4) | **4,511,882 – 4,529,450 M (4.303 – 4.320 s, tokens 1–4)** | ≈ +0.5% |
+| Prefill token 0 (includes the once-per-story drawer slide-out / console slide-in, ~0.5 s) | 4,679,673 M (4.463 s) | 5,033,026 M (4.800 s) | +0.34 s once |
+| Final prefill token 5 (full forward + logits) | 10,143,344 M (9.673 s) | **10,200,044 M (9.728 s)** | +0.56% |
+| First sampled token | 14,738 M (0.014 s) | 35,398 M (0.034 s) | +20 ms once |
+| **Steady generated tokens (23)** | 10,181,627 – 10,392,573 M (9.710 – 9.911 s, mean **9.804**) | **10,217,590 – 10,445,814 M (9.744 – 9.962 s, mean 9.855)** | **+0.52%** (gate `<= 10.05 s/tok`) |
+| Boot to keyboard idle | 89,907 M | **86,311 M** | faster (unrolled uploads) |
+
+## Independent Debugger Acceptance (`gbf-debug`)
+
+Run:
+
+```bash
+scripts/review/scifi-champion-b5-e27-acceptance/verify.sh
+```
+
+Pure JOYP button presses (`133` presses across `266` typing idle frames, zero memory pokes) entered `"Deep in the forest"` onto the story page (caret sprite at the writing tip, keyboard resident in the window map), tokenized on-device to `[68, 101, 449, 298, 261, 806]`, generated 24 `u16` tokens 100% bit-identical to `IntStateLoweredModel` (first `44`, last `946`, final RNG `565`), held **THE END** (`THE END 24/24`) with the whole story on the page, and after one more START returned to a clean typing page in `42` frames. The script asserts the VRAM page row-by-row against the host mirror and the steady mean against `10.05 s/token`:
+
+```text
+Deep in the
+forest, a girl
+named Mia found a
+strange stone. The
+stone was said to
+hold the power to
+grant wishes
+```
+
+### Multi-Prompt Bit-Exact Host-vs-ROM Parity (`verify-interactive-subword`)
+
+All five joypad-typed prompts passed 100% bit-exact BPE ID, `u16` token sequence, and **whole story-page** VRAM parity (prompt + continuation, checked at every token boundary, plus the caret OAM), THE END hold, and return-to-typing:
+
+| Prompt | Steady Mean DMG (before -> after) | Decoded 24-Token Real-DMG Output |
+|---|---:|---|
+| `"Deep in the forest"` | `9.804 -> 9.855 s` | `", a girl named Mia found a strange stone. The stone was said to hold the power to grant wishes"` |
+| `"The ancient dragon"` | `9.795 -> 9.845 s` | `" spoke of a great treasure hidden deep within. The dragon listened carefully, feeling the weight"` |
+| `"The wizard cast"` | `9.800 -> 9.849 s` | `" a spell of magic. The people of the villagers gathered to celebrate their tri"` |
+| `"The robot opened"` | `9.773 -> 9.824 s` | `" its eyes and smiled. \"Thank you! You have found the power of kindness. You"` |
+| `"A spaceship landed"` | `9.814 -> 9.864 s` | `". The ship was not just a place of gold but a feeling of joy. They had a plan to take the"` |
+
+## Reproduce Build
+
+```bash
+PYTHONPATH=training /home/bkase/gbllm-spark/training/.venv/bin/python -c \
+  "from gbtrain.bridge import bridge_hardened_export; \
+   bridge_hardened_export('/home/bkase/gbllm-spark/training/artifacts/student_scifi_champion_b5_split128_e27', '/tmp/gbllm-champion-b5-e27/ckpt')"
+
+cargo run --release -p gbf-cli -- compile \
+  --profile interactive-subword-dmg \
+  --checkpoint-export /tmp/gbllm-champion-b5-e27/ckpt \
+  --tokenizer /home/bkase/gbllm-spark/training/artifacts/scifi_bpe_1024.json \
+  --tokens 24 --top-k 4 --temperature 0.6 --rng-seed 0x5EED \
+  --out artifacts/builds/gbllm-scifi-champion-b5-split128-e27-interactive
+
+cargo run --release -p gbf-bench --bin verify-interactive-subword -- \
+  /tmp/gbllm-champion-b5-e27/ckpt /home/bkase/gbllm-spark/training/artifacts/scifi_bpe_1024.json 24 \
+  "Deep in the forest" "The ancient dragon" "The wizard cast" "The robot opened" "A spaceship landed"
+
+base=artifacts/builds/gbllm-scifi-champion-b5-split128-e27-interactive
+cargo run --release -p gbf-bench --bin record-dmg-video -- \
+  --rom "$base.gb" --sym "$base.sym" --prompt 'Deep in the forest' \
+  --out docs/experiments/interactive-scifi-champion-b5-e27/pocket-oracle-demo.mp4 \
+  --keyframes docs/experiments/interactive-scifi-champion-b5-e27
+```
+
+`record-dmg-video` samples only completed LCD frames at the emulated VBlank edge (never duplicating a frame): typing and THE END at real-time 30 fps, prefill every 190k M-cycles, generation every 800k M-cycles plus a real-time 0.3 s beat at every token landing (defaults; `--prefill-interval` / `--gen-interval` override). Palette `#9bbc0f #8bac0f #306230 #0f380f`, 4× nearest-neighbour, `libx264 yuv420p +faststart`.

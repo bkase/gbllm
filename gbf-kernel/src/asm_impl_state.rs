@@ -70,7 +70,12 @@ use crate::asm_impl_model::{
     ld_rr, ld16, load_de_via_ptr, mem_add, mem_copy, mem_shl1, mem_shr1, mem_sub_into,
     smallest_rom_size, zero_mem,
 };
-use crate::state_model_ref::{AccWidth, IntStateLoweredModel, StateTopology};
+use crate::state_model_ref::{AccWidth, HopfieldGeometry, IntStateLoweredModel, StateTopology};
+
+#[path = "asm_impl_state_hopfield.rs"]
+mod hopfield;
+pub(crate) use hopfield::emit_ring_reset;
+pub use hopfield::{HOPFIELD_HRAM_Q, HopfieldWram};
 
 /// Bank-0 driver window capacity in bytes: the driver is assembled at
 /// [`ENTRY_POINT`] and must end before the switchable-bank chunk entry at
@@ -293,6 +298,28 @@ pub struct ShellWram {
     pub end: u16,
 }
 
+/// T-MAC row batch between Pocket Oracle checkpoints (power of two, <= 128).
+const TMAC_UI_BATCH_ROWS: usize = 32;
+
+/// Maximum MoE blocks whose routed expert the Pocket Oracle shell displays.
+pub const UI_TEL_MAX_BLOCKS: usize = 8;
+
+impl ShellWram {
+    /// Pocket Oracle telemetry: number of MoE blocks routed in the current
+    /// pass (`0..=n_blocks`, reset by the shell at every token boundary).
+    #[must_use]
+    pub const fn ui_tel_routed(&self) -> u16 {
+        self.prompt + 0x68
+    }
+
+    /// Pocket Oracle telemetry: `EXPERT_SEL` captured right after block
+    /// `b`'s router (`UI_TEL_MAX_BLOCKS` bytes, indexed by block).
+    #[must_use]
+    pub const fn ui_tel_experts(&self) -> u16 {
+        self.prompt + 0x69
+    }
+}
+
 /// Paged-epilogue WRAM block (allocated ONLY when
 /// `topology.logit_paging == Paged`). One extra page holds the running top-1
 /// argmax id, the top-k heap, and the finalized candidate id/weight arrays; the
@@ -393,6 +420,10 @@ pub struct StateWramLayout {
     pub shell: Option<ShellWram>,
     /// Paged-epilogue block (`Some` only when `logit_paging == Paged`).
     pub paged: Option<PagedSampler>,
+    /// Hopfield ring/retrieval scratch (`Some` only for a model carrying a
+    /// Hopfield memory). Allocated after every other buffer, so layouts of
+    /// models without Hopfield memory are byte-identical to before it existed.
+    pub hopfield: Option<HopfieldWram>,
     /// True when the token loop emits the gate-peek dump copies. False only for
     /// the production (`DumpLevel::None`) layout, where every `dump_*` peek
     /// address aliases the live `dump_yact` scratch and the copies are skipped.
@@ -465,6 +496,31 @@ impl StateWramLayout {
         down_width: AccWidth,
         with_shell: bool,
     ) -> Result<Self, ModelRomError> {
+        Self::plan_with_hopfield(topology, down_width, with_shell, None)
+    }
+
+    /// The layout a ROM builder uses for `model`: [`Self::plan`] plus the
+    /// Hopfield scratch region when the model carries a Hopfield memory.
+    pub fn plan_for_model(
+        model: &IntStateLoweredModel,
+        with_shell: bool,
+    ) -> Result<Self, ModelRomError> {
+        Self::plan_with_hopfield(
+            model.topology,
+            model.down_width,
+            with_shell,
+            model.hopfield.as_ref().map(|h| h.geometry),
+        )
+    }
+
+    /// [`Self::plan`] with an optional Hopfield scratch reservation, which is
+    /// reserved at every dump level tried (lr35902_hopfield_spec.md section 1).
+    pub fn plan_with_hopfield(
+        topology: StateTopology,
+        down_width: AccWidth,
+        with_shell: bool,
+        hopfield: Option<HopfieldGeometry>,
+    ) -> Result<Self, ModelRomError> {
         topology
             .validate()
             .map_err(|e| ModelRomError::WramOverflow {
@@ -489,7 +545,7 @@ impl StateWramLayout {
             DumpLevel::NoXdumpOverlay,
             DumpLevel::None,
         ] {
-            match Self::plan_at(topology, down_width, with_shell, level) {
+            match Self::plan_at(topology, down_width, with_shell, level, hopfield) {
                 Ok(layout) => return Ok(layout),
                 Err(detail) => last_err = detail,
             }
@@ -506,6 +562,7 @@ impl StateWramLayout {
         down_width: AccWidth,
         with_shell: bool,
         level: DumpLevel,
+        hopfield_geometry: Option<HopfieldGeometry>,
     ) -> Result<Self, String> {
         let d = t.d_model;
         let act_len = d.max(t.d_ff);
@@ -692,6 +749,19 @@ impl StateWramLayout {
             )
         };
 
+        // Hopfield scratch LAST: every other address is unchanged by it.
+        let hopfield = match hopfield_geometry {
+            Some(g) => {
+                let zbuf = bump
+                    .alloc(0x100, 0x100)
+                    .ok_or_else(|| fail("hopfield score page"))?;
+                let len = HopfieldWram::scratch_len(g);
+                let base = bump.alloc(len, 1).ok_or_else(|| fail("hopfield scratch"))?;
+                Some(HopfieldWram::at(zbuf, base, g))
+            }
+            None => None,
+        };
+
         let mut allocations = bump.allocations.clone();
         // Fixed reservations count as allocated for the untouched gate.
         allocations.push((S_ACT_BASE, act_end));
@@ -728,6 +798,7 @@ impl StateWramLayout {
             xdump,
             shell,
             paged,
+            hopfield,
             dumps_enabled,
             bytes_allocated: bump.bytes
                 + usize::from(act_end - S_ACT_BASE)
@@ -5810,6 +5881,8 @@ fn emit_tmac_gen_tile_run(asm: &mut ModelAsm) {
     ld_rr(asm, Reg8::H, Reg8::D);
     ld_rr(asm, Reg8::L, Reg8::E);
     asm.call("tmac_gen_call_hl");
+    // The generated head chunk restored SP before RET: ordinary stack, A dead.
+    emit_ui_poll(asm, false);
     asm.i(Instr::Pop {
         dst: Reg16Stack::BC,
     });
@@ -7641,6 +7714,9 @@ pub(crate) struct StateRomPlan {
     /// shell sets this and emits `anim_tick`; every other ROM leaves it false
     /// so `chunk_run` is byte-identical to the pre-animation emission.
     pub(crate) animate: bool,
+    /// Split-head binary-key Hopfield memory backend (`Some` iff the model
+    /// carries one): T-MAC stream placements plus the dedicated ROMX bank.
+    pub(crate) hopfield: Option<hopfield::HopfieldRomPlan>,
 }
 
 impl StateRomPlan {
@@ -7649,6 +7725,12 @@ impl StateRomPlan {
     pub(crate) fn uses_sram(&self) -> bool {
         self.paged_head_storage == PagedHeadStorage::SramFull
             || self.lowering == WeightLowering::TmacPacked
+    }
+
+    /// The dedicated Hopfield ROMX bank, when the model carries a Hopfield
+    /// memory.
+    pub(crate) fn hopfield_bank(&self) -> Option<u16> {
+        self.hopfield.as_ref().map(|h| h.bank as u16)
     }
 
     /// True when ROM0 places the 2 KiB quarter-square multiply tables at
@@ -7681,6 +7763,9 @@ impl StateRomPlan {
             b += 1;
         }
         if self.isqrt_bank.is_some() {
+            b += 1;
+        }
+        if self.hopfield.is_some() {
             b += 1;
         }
         b
@@ -7755,6 +7840,11 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
     let extra_banks = extra_bank_lengths.len();
     let t = model.topology;
     let l = &layout;
+    let has_hop = model.hopfield.is_some();
+    if has_hop {
+        hopfield::validate_device_support(model, l, lowering)?;
+    }
+    let mut hop_placements: Option<hopfield::HopfieldPlacements> = None;
 
     let tmac_geom = if paged_head_storage == PagedHeadStorage::SramFull {
         if t.logit_paging != crate::state_model_ref::LogitPaging::Paged {
@@ -7981,6 +8071,14 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
                     ));
                 }
             }
+            if let Some(h) = &model.hopfield {
+                hop_placements = Some(hopfield::pack_hopfield_streams(
+                    &mut packer,
+                    h,
+                    t.d_model,
+                    &rank3,
+                )?);
+            }
             v2_weight_banks = packer.finish();
         }
     }
@@ -8180,6 +8278,13 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
     } else {
         None
     };
+    // The Hopfield ROMX bank (ring/retrieval code + tables) depends only on the
+    // model and the WRAM layout, never on bank numbering.
+    let hop_bank_bytes = if has_hop {
+        Some(hopfield::build_hopfield_bank(model, &layout)?)
+    } else {
+        None
+    };
 
     // Measure MoE router bank lengths once (invariant to assigned bank numbers
     // since every dispatch entry has fixed width `MOE_DISP_ENTRY`).
@@ -8235,6 +8340,7 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
             + moe_bank_count
             + usize::from(tmac_ffn_lut_bytes.is_some())
             + usize::from(relocate_isqrt)
+            + usize::from(has_hop)
             + extra_banks;
         let head_lut_len = tmac_head_lut_bytes.as_ref().map_or(BANK_BYTES, Vec::len);
         let ffn_lut_len = tmac_ffn_lut_bytes.as_ref().map_or(BANK_BYTES, Vec::len);
@@ -8272,7 +8378,7 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
             let moe_bank0_k = lut_bank_k + 1;
             let ffn_lut_bank_k = moe_bank0_k + moe_bank_count;
             let isqrt_bank_k = ffn_lut_bank_k + usize::from(tmac_ffn_lut_bytes.is_some());
-            let extras_bank0_k = isqrt_bank_k + usize::from(relocate_isqrt);
+            let extras_bank0_k = isqrt_bank_k + usize::from(relocate_isqrt) + usize::from(has_hop);
 
             let mut tails: Vec<(u16, u16, usize)> = Vec::new();
             let mut push_tail = |bank: usize, used: usize| {
@@ -8436,7 +8542,10 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
     // The relocated `isqrt48` blob gets one dedicated switchable bank right
     // after the MoE / T-MAC FFN LUT banks (and before caller `extra_banks`).
     let isqrt_bank = relocate_isqrt.then_some(post_tmac_bank0);
-    let post_moe_bank0 = post_tmac_bank0 + usize::from(relocate_isqrt);
+    // The Hopfield ROMX bank follows the relocated isqrt bank (and precedes
+    // caller extras such as the shell UI/tokenizer/id-bytes banks).
+    let hop_bank = post_tmac_bank0 + usize::from(relocate_isqrt);
+    let post_moe_bank0 = post_tmac_bank0 + usize::from(relocate_isqrt) + usize::from(has_hop);
     let bank_count = post_moe_bank0 + extra_banks + gen_whole_banks;
     if bank_count > 512 {
         return Err(ModelRomError::TooManyBanks { banks: bank_count });
@@ -8470,6 +8579,17 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
         isqrt_bank,
         bank_count,
         animate: false,
+        hopfield: match (hop_placements, hop_bank_bytes, model.hopfield.as_ref()) {
+            (Some(placements), Some(bank_bytes), Some(h)) => Some(hopfield::HopfieldRomPlan::new(
+                h, hop_bank, bank_bytes, placements,
+            )),
+            (None, None, None) => None,
+            _ => {
+                return Err(ModelRomError::UnsupportedTopology {
+                    detail: "Hopfield memory requires TmacPacked weight lowering".to_string(),
+                });
+            }
+        },
     })
 }
 
@@ -8645,6 +8765,59 @@ where
 /// chunks, which pushed the shell driver past the bank-0 window
 /// ([`ModelRomError::DriverOverflowsBank0`]), so the loop form is the
 /// scaling-correct emission (bd-pp43d).
+/// Pocket Oracle compute checkpoint (emitted only when [`ModelAsm::ui_poll`]
+/// is set by the interactive subword shell). The DMG timer runs free at
+/// 16 Hz with IE = IME = 0, so the sticky `IF.2` request is polled here on the
+/// ordinary call stack: `ldh a,[IF]; bit 2,a; call nz,ui_tick` (8 M-cycles on
+/// a miss). `ui_tick` (ROM0) preserves BC/DE/HL, never touches ROM/RAM bank
+/// registers, SP-relative data or model memory. With `save_af` the poll also
+/// preserves A and flags (15 M-cycles on a miss).
+pub(crate) fn emit_ui_poll(asm: &mut ModelAsm, save_af: bool) {
+    if !asm.ui_poll {
+        return;
+    }
+    let label = asm.fresh("ui_poll");
+    asm.label(&label);
+    if save_af {
+        asm.i(Instr::Push {
+            src: Reg16Stack::AF,
+        });
+    }
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(0x0F),
+    });
+    asm.i(Instr::Bit {
+        bit: BitIndex::B2,
+        target: CbTarget::Reg(Reg8::A),
+    });
+    asm.call_cond(Some(Cond::NZ), "ui_tick");
+    if save_af {
+        asm.i(Instr::Pop {
+            dst: Reg16Stack::AF,
+        });
+    }
+}
+
+/// Pocket Oracle router telemetry: after block `block`'s router has
+/// committed `EXPERT_SEL`, copy it into the shell's per-block expert array
+/// and publish how many blocks have routed this pass. Reads model state only;
+/// emits nothing unless [`ModelAsm::ui_poll`] is set on a shell layout.
+fn emit_ui_router_telemetry(asm: &mut ModelAsm, plan: &StateRomPlan, block: usize) {
+    if !asm.ui_poll || plan.moe.is_none() {
+        return;
+    }
+    let Some(sh) = plan.layout.shell else {
+        return;
+    };
+    if block >= UI_TEL_MAX_BLOCKS {
+        return;
+    }
+    a_from(asm, S_EXPERT_SEL_ADDR);
+    a_to(asm, sh.ui_tel_experts() + block as u16);
+    ld_r_imm(asm, Reg8::A, (block + 1) as u8);
+    a_to(asm, sh.ui_tel_routed());
+}
+
 fn emit_call_chunks(asm: &mut ModelAsm, n_chunks: usize, next_bank: &mut u16) {
     if n_chunks == 0 {
         return;
@@ -8692,6 +8865,7 @@ fn emit_chunk_run(asm: &mut ModelAsm, animate: bool) {
     if animate {
         asm.call("anim_tick");
     }
+    emit_ui_poll(asm, false);
     // Advance the 9-bit bank number (lo wrap carries into the ROMB1 bit).
     a_from(asm, CHUNK_BANK);
     inc_a(asm);
@@ -8810,6 +8984,15 @@ enum TmacDotKind {
     Suffix { suff: usize, p31_hi: u8 },
 }
 
+/// Row count of one T-MAC tile loop.
+#[derive(Clone, Copy)]
+enum TmacTileRows {
+    /// Compile-time row count (every pre-Hopfield caller).
+    Const(usize),
+    /// Runtime row count in `1..=255`, read from this WRAM byte.
+    Mem(u16),
+}
+
 fn emit_tmac_tile_loop(
     asm: &mut ModelAsm,
     out_base: u16,
@@ -8818,8 +9001,25 @@ fn emit_tmac_tile_loop(
     dot: TmacDotKind,
     mode: TmacAccMode,
 ) {
+    emit_tmac_tile_loop_rows(
+        asm,
+        out_base,
+        TmacTileRows::Const(n_rows),
+        row_bytes,
+        dot,
+        mode,
+    );
+}
+
+fn emit_tmac_tile_loop_rows(
+    asm: &mut ModelAsm,
+    out_base: u16,
+    rows: TmacTileRows,
+    row_bytes: usize,
+    dot: TmacDotKind,
+    mode: TmacAccMode,
+) {
     debug_assert!((1..=32).contains(&row_bytes));
-    debug_assert!(n_rows >= 1);
     ld_r_imm(asm, Reg8::A, (out_base & 0xFF) as u8);
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_LO),
@@ -8828,14 +9028,62 @@ fn emit_tmac_tile_loop(
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
     });
-    ld_r_imm(asm, Reg8::A, (n_rows & 0xFF) as u8);
-    asm.i(Instr::LdHighDirectFromA {
-        offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
-    });
-    ld_r_imm(asm, Reg8::A, ((n_rows - 1) >> 8) as u8);
-    asm.i(Instr::LdHighDirectFromA {
-        offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
-    });
+    // Row counter = REM_HI full batches after a first batch of REM_LO rows.
+    // The batch is 256 rows (the original 16-bit DJNZ) or, for the Pocket
+    // Oracle shell, `TMAC_UI_BATCH_ROWS` rows so an ordinary-stack UI
+    // checkpoint runs between batches with zero added per-row cost.
+    let batch = if asm.ui_poll { TMAC_UI_BATCH_ROWS } else { 256 };
+    match rows {
+        TmacTileRows::Const(n_rows) => {
+            debug_assert!(n_rows >= 1);
+            ld_r_imm(asm, Reg8::A, (((n_rows - 1) % batch + 1) & 0xFF) as u8);
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+            });
+            ld_r_imm(asm, Reg8::A, ((n_rows - 1) / batch) as u8);
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+            });
+        }
+        TmacTileRows::Mem(addr) if asm.ui_poll => {
+            // rows in 1..=255: REM_LO = (rows-1) % 32 + 1, REM_HI = (rows-1) / 32.
+            a_from(asm, addr);
+            asm.i(Instr::Dec8 {
+                dst: IncDec8Target::Reg(Reg8::A),
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+            asm.i(Instr::AndA {
+                src: AluSrc8::Imm((TMAC_UI_BATCH_ROWS - 1) as u8),
+            });
+            asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::A),
+            });
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+            });
+            ld_rr(asm, Reg8::A, Reg8::B);
+            for _ in 0..TMAC_UI_BATCH_ROWS.trailing_zeros() {
+                asm.i(Instr::Srl {
+                    target: CbTarget::Reg(Reg8::A),
+                });
+            }
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+            });
+        }
+        TmacTileRows::Mem(addr) => {
+            a_from(asm, addr);
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+            });
+            asm.i(Instr::XorA {
+                src: AluSrc8::Reg(Reg8::A),
+            });
+            asm.i(Instr::LdHighDirectFromA {
+                offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
+            });
+        }
+    }
 
     let row_loop = asm.fresh("tmac_row");
     let bank_ok = asm.fresh("tmac_bok");
@@ -8990,8 +9238,19 @@ fn emit_tmac_tile_loop(
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_REM_HI),
     });
+    if asm.ui_poll {
+        // Pocket Oracle batch boundary: reload the next 32-row batch, then
+        // one ordinary-stack checkpoint. Only `HL` (packed-weight cursor) is
+        // live; `ui_tick` preserves it.
+        ld_r_imm(asm, Reg8::A, TMAC_UI_BATCH_ROWS as u8);
+        asm.i(Instr::LdHighDirectFromA {
+            offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
+        });
+        emit_ui_poll(asm, false);
+    }
     asm.jp(None, &row_loop);
     asm.label(&tile_done);
+    emit_ui_poll(asm, true);
 }
 
 /// Emit the bank-0 [`WeightLowering::TmacPacked`] runtime routines:
@@ -9515,150 +9774,237 @@ fn emit_advance_state(asm: &mut ModelAsm, plan: &StateRomPlan) {
 /// leaving the argmax at [`S_ARGMAX_ADDR`] and the i24 logits at
 /// `layout.logits`. The caller owns the surrounding labels and any decode
 /// epilogue (`sample_v`) or loop control.
+/// Matvec/weight-chunk cursor threaded through the forward-pass emitters
+/// (V3 chunk banks, V2/T-MAC linear placement index).
+pub(crate) struct ForwardCursor<'a> {
+    chunk_iter: std::slice::Iter<'a, Vec<Vec<u8>>>,
+    next_bank: u16,
+    mv: usize,
+}
+
+impl<'a> ForwardCursor<'a> {
+    pub(crate) fn new(plan: &'a StateRomPlan) -> Self {
+        Self {
+            chunk_iter: plan.per_matvec_chunks.iter(),
+            next_bank: 1,
+            mv: 0,
+        }
+    }
+
+    /// Cursor positioned at FFN block `block` of a `TmacPacked` plan (the only
+    /// lowering whose placement index is a pure function of the block).
+    pub(crate) fn at_tmac_block(plan: &'a StateRomPlan, block: usize) -> Self {
+        debug_assert_eq!(plan.lowering, WeightLowering::TmacPacked);
+        let base = usize::from(!plan.precompute_state_in);
+        let per_block = if plan.moe.is_some() { 0 } else { 2 };
+        Self {
+            chunk_iter: plan.per_matvec_chunks.iter(),
+            next_bank: 1,
+            mv: base + per_block * block,
+        }
+    }
+}
+
+/// Emit the per-token forward pass (embedding copy through `argmax_v`),
+/// leaving the argmax at [`S_ARGMAX_ADDR`] and the i24 logits at
+/// `layout.logits`. The caller owns the surrounding labels and any decode
+/// epilogue (`sample_v`) or loop control.
 pub(crate) fn emit_state_forward_body(asm: &mut ModelAsm, plan: &StateRomPlan) {
-    let l = &plan.layout;
-    let t = &l.topology;
+    if plan.hopfield.is_some() {
+        hopfield::emit_hopfield_forward_body(asm, plan);
+        return;
+    }
+    let t = &plan.layout.topology;
+    let mut cur = ForwardCursor::new(plan);
+    emit_forward_state_stage(asm, plan, &mut cur);
+    for block in 0..t.n_blocks {
+        emit_forward_ffn_block(asm, plan, block, &mut cur);
+        emit_forward_block_xdump(asm, plan, block);
+    }
+    emit_forward_final_head(asm, plan);
+}
+
+/// State stage: `advance_state`, generated `state_out` chunks, `state_out_ep`.
+pub(crate) fn emit_forward_state_stage(
+    asm: &mut ModelAsm,
+    plan: &StateRomPlan,
+    cur: &mut ForwardCursor<'_>,
+) {
     let params_bank = plan.params_bank as u16;
-    let scales_at = |off: u16| CHUNK_ENTRY + off;
-
-    let mut chunk_iter = plan.per_matvec_chunks.iter();
-    let mut next_bank: u16 = 1;
-    let mut mv: usize = 0;
-
+    let chunk_iter = &mut cur.chunk_iter;
+    let next_bank = &mut cur.next_bank;
+    let mv = &mut cur.mv;
     // --- state stage ---
     asm.call("advance_state");
+    emit_ui_poll(asm, true);
     if !plan.precompute_state_in {
         // `advance_state` consumed matvec 0 (`state_in`). Advance our cursor so
         // FFN block 0 dispatches the first FFN matrix.
         if plan.lowering == WeightLowering::V3 {
             let state_in_chunks = chunk_iter.next().expect("state_in chunks exist");
-            next_bank += state_in_chunks.len() as u16;
+            *next_bank += state_in_chunks.len() as u16;
         }
-        mv += 1;
+        *mv += 1;
     }
     // Generated state out-projection chunks -> l.sacc, then epilogue.
     let mut state_out_bank = plan.state_bank0 as u16;
     emit_call_chunks(asm, plan.state_out_chunks.len(), &mut state_out_bank);
     set_bank(asm, params_bank);
     asm.call("state_out_ep");
+    emit_ui_poll(asm, true);
+}
 
-    // --- FFN blocks (dense conventions on the widened residual) ---
-    for block in 0..t.n_blocks {
-        if let Some(moe) = &plan.moe
-            && moe.is_ternary_norm()
-        {
-            // Shared-table `ternary_norm` MoE: run `norm24` ONCE, build all 48
-            // Gray-order LUTs ONCE in SRAM + P[31], run the router on those
-            // exact tables (picking EXPERT_SEL and caching RT_DISP without
-            // mutating any LUT byte), then immediately run `moe_up` on the
-            // exact same tables.
-            asm.call("norm24");
-            if block == 0 && l.dumps_enabled {
-                emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
-            }
-            emit_tmac_call_build_up48(
-                asm,
-                plan.tmac_ffn_lut_bank
-                    .expect("ternary_norm requires TmacPacked LUT bank"),
-            );
+/// One FFN block (norm, router, up, GELU epilogue, down, down epilogue),
+/// ending with the updated residual in `l.x`. The per-block residual dump is
+/// emitted separately by [`emit_forward_block_xdump`].
+pub(crate) fn emit_forward_ffn_block(
+    asm: &mut ModelAsm,
+    plan: &StateRomPlan,
+    block: usize,
+    cur: &mut ForwardCursor<'_>,
+) {
+    let l = &plan.layout;
+    let t = &l.topology;
+    let params_bank = plan.params_bank as u16;
+    let scales_at = |off: u16| CHUNK_ENTRY + off;
+    let chunk_iter = &mut cur.chunk_iter;
+    let next_bank = &mut cur.next_bank;
+    let mv = &mut cur.mv;
+    if let Some(moe) = &plan.moe
+        && moe.is_ternary_norm()
+    {
+        // Shared-table `ternary_norm` MoE: run `norm24` ONCE, build all 48
+        // Gray-order LUTs ONCE in SRAM + P[31], run the router on those
+        // exact tables (picking EXPERT_SEL and caching RT_DISP without
+        // mutating any LUT byte), then immediately run `moe_up` on the
+        // exact same tables.
+        asm.call("norm24");
+        emit_ui_poll(asm, true);
+        if block == 0 && l.dumps_enabled {
+            emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
+        }
+        emit_tmac_call_build_up48(
+            asm,
+            plan.tmac_ffn_lut_bank
+                .expect("ternary_norm requires TmacPacked LUT bank"),
+        );
+        emit_ui_poll(asm, true);
+        set_bank(asm, moe.router_bank[block] as u16);
+        asm.i(Instr::Call {
+            cond: None,
+            addr: CHUNK_ENTRY,
+        });
+        emit_ui_router_telemetry(asm, plan, block);
+        asm.call("moe_up");
+    } else {
+        // Rank-2 MoE runs the fixed-point router on the RAW pre-norm
+        // residual FIRST (reads l.x, writes EXPERT_SEL, caches RT_DISP),
+        // then `norm24` and FFN up. Dense skips the router.
+        if let Some(moe) = &plan.moe {
             set_bank(asm, moe.router_bank[block] as u16);
             asm.i(Instr::Call {
                 cond: None,
                 addr: CHUNK_ENTRY,
             });
-            asm.call("moe_up");
-        } else {
-            // Rank-2 MoE runs the fixed-point router on the RAW pre-norm
-            // residual FIRST (reads l.x, writes EXPERT_SEL, caches RT_DISP),
-            // then `norm24` and FFN up. Dense skips the router.
-            if let Some(moe) = &plan.moe {
-                set_bank(asm, moe.router_bank[block] as u16);
-                asm.i(Instr::Call {
-                    cond: None,
-                    addr: CHUNK_ENTRY,
-                });
-            }
+        }
+        emit_ui_router_telemetry(asm, plan, block);
 
-            asm.call("norm24");
-            if block == 0 && l.dumps_enabled {
-                emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
-            }
-            if let Some(lut_bank) = plan.tmac_ffn_lut_bank {
-                emit_tmac_call_build_up48(asm, lut_bank);
-            }
-            if plan.moe.is_some() {
-                asm.call("moe_up");
-            } else {
-                emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank, false);
-            }
-        }
+        asm.call("norm24");
+        emit_ui_poll(asm, true);
         if block == 0 && l.dumps_enabled {
-            emit_copy16(asm, l.acc, l.dump_upacc0, 2 * t.d_ff);
+            emit_copy16(asm, l.act, l.dump_norm0, t.d_model);
         }
-        // The up epilogue reads scales via `DE` with its scale bank mapped and
-        // the GELU LUT in bank 0. MoE: `moe_up` already mapped this expert's
-        // scale bank and set `DE = up_scale`. Dense: map the params bank and
-        // load `DE` here. NOTE: the block-0 `dump_upacc0` copy above clobbers
-        // `DE`, so for MoE block 0 reload `DE = up_scale` after the dump.
-        if plan.moe.is_none() {
-            set_bank(asm, params_bank);
-        }
-        // ROWCNT2 := d_ff (16-bit)
-        ld_r_imm(asm, Reg8::A, (t.d_ff & 0xFF) as u8);
-        a_to(asm, ROWCNT2);
-        ld_r_imm(asm, Reg8::A, (t.d_ff >> 8) as u8);
-        a_to(asm, ROWCNT2 + 1);
-        if plan.moe.is_none() {
-            ld16(asm, Reg16Data::DE, scales_at(plan.params.blocks[block].0));
-        } else if block == 0 && l.dumps_enabled {
-            // Only the block-0 `dump_upacc0` copy clobbers `DE`; skip the reload
-            // when that dump is skipped (production layout) since `moe_up` left
-            // `DE = up_scale` intact.
-            emit_load_de(asm, RT_DISP + 4);
-        }
-        asm.call("up_ep16");
-        if block == 0 && l.dumps_enabled {
-            emit_copy16(asm, l.act, l.dump_gelu0, t.d_ff);
+        if let Some(lut_bank) = plan.tmac_ffn_lut_bank {
+            emit_tmac_call_build_up48(asm, lut_bank);
         }
         if plan.moe.is_some() {
-            // down matvec dispatched to the selected expert; `moe_down` also
-            // maps this expert's scale bank + sets DE = down_scale.
-            asm.call("moe_down");
+            asm.call("moe_up");
         } else {
-            emit_state_matvec(asm, plan, &mut mv, &mut chunk_iter, &mut next_bank, true);
-        }
-        if block == 0 && l.dumps_enabled {
-            emit_copy16(
-                asm,
-                l.acc,
-                l.dump_downacc0,
-                l.down_acc_row_bytes() * t.d_model,
-            );
-        }
-        // MoE: `moe_down` mapped the scale bank + set `DE = down_scale`; only
-        // block 0's `dump_downacc0` clobbers `DE`, so reload it there. When that
-        // dump is skipped (production layout) `DE` survives from `moe_down`.
-        if plan.moe.is_none() {
-            set_bank(asm, params_bank);
-            ld16(asm, Reg16Data::DE, scales_at(plan.params.blocks[block].1));
-        } else if block == 0 && l.dumps_enabled {
-            emit_load_de(asm, RT_DISP + 10);
-        }
-        match l.down_width {
-            AccWidth::I16 => asm.call("down_ep24"),
-            AccWidth::I24 => asm.call("down_ep24w"),
-        }
-        if let Some(xdump) = l.xdump {
-            emit_copy16(
-                asm,
-                l.x,
-                xdump + (3 * t.d_model * block) as u16,
-                3 * t.d_model,
-            );
+            emit_state_matvec(asm, plan, mv, chunk_iter, next_bank, false);
         }
     }
+    if block == 0 && l.dumps_enabled {
+        emit_copy16(asm, l.acc, l.dump_upacc0, 2 * t.d_ff);
+    }
+    // The up epilogue reads scales via `DE` with its scale bank mapped and
+    // the GELU LUT in bank 0. MoE: `moe_up` already mapped this expert's
+    // scale bank and set `DE = up_scale`. Dense: map the params bank and
+    // load `DE` here. NOTE: the block-0 `dump_upacc0` copy above clobbers
+    // `DE`, so for MoE block 0 reload `DE = up_scale` after the dump.
+    if plan.moe.is_none() {
+        set_bank(asm, params_bank);
+    }
+    // ROWCNT2 := d_ff (16-bit)
+    ld_r_imm(asm, Reg8::A, (t.d_ff & 0xFF) as u8);
+    a_to(asm, ROWCNT2);
+    ld_r_imm(asm, Reg8::A, (t.d_ff >> 8) as u8);
+    a_to(asm, ROWCNT2 + 1);
+    if plan.moe.is_none() {
+        ld16(asm, Reg16Data::DE, scales_at(plan.params.blocks[block].0));
+    } else if block == 0 && l.dumps_enabled {
+        // Only the block-0 `dump_upacc0` copy clobbers `DE`; skip the reload
+        // when that dump is skipped (production layout) since `moe_up` left
+        // `DE = up_scale` intact.
+        emit_load_de(asm, RT_DISP + 4);
+    }
+    emit_ui_poll(asm, true);
+    asm.call("up_ep16");
+    emit_ui_poll(asm, true);
+    if block == 0 && l.dumps_enabled {
+        emit_copy16(asm, l.act, l.dump_gelu0, t.d_ff);
+    }
+    if plan.moe.is_some() {
+        // down matvec dispatched to the selected expert; `moe_down` also
+        // maps this expert's scale bank + sets DE = down_scale.
+        asm.call("moe_down");
+    } else {
+        emit_state_matvec(asm, plan, mv, chunk_iter, next_bank, true);
+    }
+    if block == 0 && l.dumps_enabled {
+        emit_copy16(
+            asm,
+            l.acc,
+            l.dump_downacc0,
+            l.down_acc_row_bytes() * t.d_model,
+        );
+    }
+    // MoE: `moe_down` mapped the scale bank + set `DE = down_scale`; only
+    // block 0's `dump_downacc0` clobbers `DE`, so reload it there. When that
+    // dump is skipped (production layout) `DE` survives from `moe_down`.
+    if plan.moe.is_none() {
+        set_bank(asm, params_bank);
+        ld16(asm, Reg16Data::DE, scales_at(plan.params.blocks[block].1));
+    } else if block == 0 && l.dumps_enabled {
+        emit_load_de(asm, RT_DISP + 10);
+    }
+    emit_ui_poll(asm, true);
+    match l.down_width {
+        AccWidth::I16 => asm.call("down_ep24"),
+        AccWidth::I24 => asm.call("down_ep24w"),
+    }
+    emit_ui_poll(asm, true);
+}
 
+/// Copy the post-block residual to its per-block dump slot (when allocated).
+pub(crate) fn emit_forward_block_xdump(asm: &mut ModelAsm, plan: &StateRomPlan, block: usize) {
+    let l = &plan.layout;
+    let t = &l.topology;
+    if let Some(xdump) = l.xdump {
+        emit_copy16(
+            asm,
+            l.x,
+            xdump + (3 * t.d_model * block) as u16,
+            3 * t.d_model,
+        );
+    }
+}
+
+/// Final norm, tied head, and argmax / paged epilogue.
+pub(crate) fn emit_forward_final_head(asm: &mut ModelAsm, plan: &StateRomPlan) {
+    let l = &plan.layout;
+    let t = &l.topology;
     asm.call("norm24");
+    emit_ui_poll(asm, true);
     if l.dumps_enabled {
         emit_copy16(asm, l.act, l.dump_qdump, t.d_model);
     }
@@ -9894,6 +10240,9 @@ pub(crate) fn emit_state_routines_and_tables(
     );
     emit_state_out_epilogue(asm, l, CHUNK_ENTRY + plan.params.state_out_scales);
     emit_resid_add24(asm);
+    if plan.hopfield.is_some() {
+        hopfield::emit_hopfield_rom0_routines(asm, plan);
+    }
     if plan.moe.is_some() {
         // Bank-0 MoE dispatch routines only. The router routine + tables live
         // in the switchable router banks.
@@ -10267,6 +10616,11 @@ pub(crate) fn assemble_state_rom(
         );
         extras_bank0 += 1;
     }
+    if let Some(hop) = &plan.hopfield {
+        debug_assert_eq!(hop.bank, extras_bank0, "Hopfield bank follows isqrt bank");
+        push_section(&mut pairs, hop.bank, CHUNK_ENTRY, hop.bank_bytes.clone());
+        extras_bank0 += 1;
+    }
     for (k, payload) in extra_bank_payloads.iter().enumerate() {
         push_section(&mut pairs, extras_bank0 + k, CHUNK_ENTRY, payload.clone());
     }
@@ -10285,6 +10639,11 @@ pub(crate) fn assemble_state_rom(
     if plan.uses_sram() {
         header.mbc_type = MbcType::Mbc5Ram;
         header.ram_size = RamSize::Kib8;
+    }
+    if plan.hopfield.is_some() {
+        // The KV ring lives in SRAM banks 1 and 2 (`$0147..$0149 = 1A 08 03`).
+        header.mbc_type = MbcType::Mbc5Ram;
+        header.ram_size = RamSize::Kib32;
     }
     let rom = assemble_rom(&pairs, &layout, &header)?;
     Ok((rom, rom_size, table_bytes))
@@ -10312,7 +10671,7 @@ fn build_state_model_rom_with_paged_head_storage(
     lowering: WeightLowering,
     paged_head_storage: PagedHeadStorage,
 ) -> Result<BuiltStateRom, ModelRomError> {
-    let layout = StateWramLayout::plan(model.topology, model.down_width, false)?;
+    let layout = StateWramLayout::plan_for_model(model, false)?;
     // Direct V2's 81 threaded handlers and TmacPacked's unrolled dot routines
     // relocate `isqrt48` (~4.8 KiB) to a switchable bank so bank 0 retains
     // generous headroom even on Paged/sampling/shell drivers; V3 retains its
@@ -10347,6 +10706,8 @@ fn build_state_model_rom_with_paged_head_storage(
         a_to(&mut asm, S_INPUT_HI_ADDR);
         // Zero the persistent state once (trained initial-state contract).
         emit_zero16(&mut asm, l.state, (4 * l.topology.state_slots) as u16);
+        // ...and empty the Hopfield ring (O(1): only metadata is reset).
+        hopfield::emit_ring_reset(&mut asm, l);
     }
     if sampler.is_some() {
         // Canonicalize the host-poked RNG seed: 0 -> 1 (decode contract).
@@ -10482,7 +10843,7 @@ pub fn build_state_one_token_rom_debug_with_paged_head_storage(
     lowering: WeightLowering,
     paged_head_storage: PagedHeadStorage,
 ) -> Result<(StateOneTokenRom, BTreeMap<String, u16>), ModelRomError> {
-    let layout = StateWramLayout::plan(model.topology, model.down_width, false)?;
+    let layout = StateWramLayout::plan_for_model(model, false)?;
     let built = build_state_model_rom_with_paged_head_storage(
         model,
         None,
@@ -10526,7 +10887,7 @@ pub fn build_state_multi_token_rom_lowered(
     if n_tokens == 0 || n_tokens > 256 {
         return Err(ModelRomError::BadTokenCount { n_tokens });
     }
-    let layout = StateWramLayout::plan(model.topology, model.down_width, false)?;
+    let layout = StateWramLayout::plan_for_model(model, false)?;
     let built = build_state_model_rom(model, Some(n_tokens), None, lowering)?;
     Ok(StateMultiTokenRom {
         layout,
@@ -10592,7 +10953,7 @@ pub fn build_state_multi_token_sampling_rom_with_paged_head_storage(
     if n_tokens == 0 || n_tokens > 256 {
         return Err(ModelRomError::BadTokenCount { n_tokens });
     }
-    let layout = StateWramLayout::plan(model.topology, model.down_width, false)?;
+    let layout = StateWramLayout::plan_for_model(model, false)?;
     let built = build_state_model_rom_with_paged_head_storage(
         model,
         Some(n_tokens),
@@ -11559,5 +11920,127 @@ mod tests {
             }
             assert_eq!(usize::from(covered), topo_e27.vocab);
         }
+    }
+
+    fn small_hopfield_lowered(lowering_seed: u64) -> IntStateLoweredModel {
+        use crate::state_model_ref::{
+            HopfieldGeometry, LogitPaging, synthetic_hopfield_checkpoint,
+            synthetic_ternary_norm_moe_state_checkpoint,
+        };
+        let topo = StateTopology {
+            d_model: 48,
+            d_ff: 96,
+            n_blocks: 5,
+            state_slots: 48,
+            vocab: 64,
+            n_experts: 4,
+            logit_paging: LogitPaging::SinglePage,
+        };
+        let g = HopfieldGeometry {
+            cache_len: 128,
+            key_bits: 64,
+            val_dim: 16,
+            n_heads: 4,
+            lut_units: 32,
+        };
+        let ck = synthetic_ternary_norm_moe_state_checkpoint(topo, lowering_seed)
+            .with_hopfield(synthetic_hopfield_checkpoint(
+                topo.d_model,
+                g,
+                2,
+                &[2, 4],
+                lowering_seed,
+            ))
+            .expect("hopfield attaches");
+        IntStateLoweredModel::lower(&ck).expect("lowers")
+    }
+
+    #[test]
+    fn hopfield_layout_reserves_scratch_after_every_existing_buffer() {
+        let lowered = small_hopfield_lowered(3);
+        let plain = StateWramLayout::plan(lowered.topology, lowered.down_width, false)
+            .expect("plain plans");
+        let hop = StateWramLayout::plan_for_model(&lowered, false).expect("hopfield plans");
+        assert!(plain.hopfield.is_none());
+        let hw = hop.hopfield.expect("hopfield region");
+        // Same dump level and identical addresses for every pre-existing buffer.
+        assert_eq!(
+            (plain.acc, plain.x, plain.state, plain.logits, plain.xdump),
+            (hop.acc, hop.x, hop.state, hop.logits, hop.xdump)
+        );
+        assert_eq!(hw.zbuf & 0xFF, 0);
+        assert!(hw.end <= STACK_ARENA_BASE);
+        // The region is owned (excluded from the untouched-WRAM gate).
+        for (lo, hi) in hop.untouched_regions() {
+            assert!(hi <= hw.zbuf || lo >= hw.zbuf + 0x100, "zbuf untouched?");
+            assert!(hi <= hw.ring_head || lo >= hw.end, "scratch untouched?");
+        }
+        assert!(hop.bytes_allocated >= plain.bytes_allocated + 0x100);
+    }
+
+    #[test]
+    fn hopfield_roms_require_tmac_packed_and_declare_32kib_sram() {
+        let lowered = small_hopfield_lowered(5);
+        for lowering in [WeightLowering::V3, WeightLowering::V2Dispatch] {
+            let err = build_state_multi_token_rom_lowered(&lowered, 4, lowering)
+                .expect_err("Hopfield needs T-MAC projections");
+            assert!(err.to_string().contains("TmacPacked"), "{err}");
+        }
+        let rom = build_state_multi_token_rom_lowered(&lowered, 4, WeightLowering::TmacPacked)
+            .expect("Hopfield T-MAC ROM builds");
+        assert_eq!((rom.rom[0x0147], rom.rom[0x0149]), (0x1A, 0x03));
+        assert!(rom.layout.hopfield.is_some());
+        // Hopfield bank: jump table + page-aligned popcount/exp/qsq tables.
+        let plan = plan_state_rom_with(
+            &lowered,
+            rom.layout.clone(),
+            0,
+            WeightLowering::TmacPacked,
+            true,
+        )
+        .expect("plans");
+        let hop = plan.hopfield.as_ref().expect("hopfield plan");
+        let bank = &hop.bank_bytes;
+        assert_eq!(bank[0], 0xC3, "JP slot 0");
+        for b in 0..=255u8 {
+            assert_eq!(bank[0x100 + usize::from(b)], b.count_ones() as u8);
+        }
+        let h = lowered.hopfield.as_ref().expect("lowered hopfield");
+        assert_eq!(&bank[0x200..0x300], &h.exp_lut_u8[..]);
+        assert_eq!(&bank[0x300..0xB00], &build_qsq_rom0_tables()[..]);
+        assert_eq!(hop.placements.q.len(), 2);
+        assert_eq!(plan.extras_bank0(), hop.bank + 1);
+    }
+
+    #[test]
+    fn hopfield_bank_rejects_geometry_the_fixed_kernels_cannot_encode() {
+        use crate::state_model_ref::{
+            HopfieldGeometry, LogitPaging, synthetic_hopfield_checkpoint,
+            synthetic_ternary_norm_moe_state_checkpoint,
+        };
+        let topo = StateTopology {
+            d_model: 48,
+            d_ff: 96,
+            n_blocks: 5,
+            state_slots: 48,
+            vocab: 64,
+            n_experts: 4,
+            logit_paging: LogitPaging::SinglePage,
+        };
+        // cache_len 129 escapes the two 64-slot SRAM banks.
+        let g = HopfieldGeometry {
+            cache_len: 129,
+            key_bits: 64,
+            val_dim: 16,
+            n_heads: 4,
+            lut_units: 32,
+        };
+        let ck = synthetic_ternary_norm_moe_state_checkpoint(topo, 9)
+            .with_hopfield(synthetic_hopfield_checkpoint(48, g, 2, &[2, 4], 9))
+            .expect("host accepts L=129");
+        let lowered = IntStateLoweredModel::lower(&ck).expect("lowers");
+        let err = build_state_multi_token_rom_lowered(&lowered, 4, WeightLowering::TmacPacked)
+            .expect_err("device rejects L=129");
+        assert!(err.to_string().contains("cache_len"), "{err}");
     }
 }

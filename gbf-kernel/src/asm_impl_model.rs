@@ -319,6 +319,7 @@ pub(crate) enum ModelOp {
         label: String,
     },
     CallLabel {
+        cond: Option<Cond>,
         label: String,
     },
     /// `ld rr, label + off`
@@ -338,6 +339,11 @@ pub(crate) struct ModelAsm {
     start: u16,
     ops: Vec<ModelOp>,
     unique: u32,
+    last_global: Option<String>,
+    /// When set, compute kernels emitted into this assembler insert
+    /// ordinary-stack `ui_poll` checkpoints (Pocket Oracle shell only); every
+    /// other ROM leaves it `false` and stays byte-identical.
+    pub(crate) ui_poll: bool,
 }
 
 impl ModelAsm {
@@ -346,7 +352,24 @@ impl ModelAsm {
             start,
             ops: Vec::new(),
             unique: 0,
+            last_global: None,
+            ui_poll: false,
         }
+    }
+
+    pub(crate) fn last_global_label(&self) -> Option<String> {
+        self.last_global.clone()
+    }
+
+    pub(crate) fn set_last_global_label(&mut self, name: &str) {
+        self.last_global = Some(name.to_owned());
+    }
+
+    pub(crate) fn call_cond(&mut self, cond: Option<Cond>, label: &str) {
+        self.ops.push(ModelOp::CallLabel {
+            cond,
+            label: label.to_owned(),
+        });
     }
 
     pub(crate) fn i(&mut self, instr: Instr) {
@@ -378,6 +401,7 @@ impl ModelAsm {
 
     pub(crate) fn call(&mut self, label: &str) {
         self.ops.push(ModelOp::CallLabel {
+            cond: None,
             label: label.to_owned(),
         });
     }
@@ -445,9 +469,9 @@ impl ModelAsm {
                     let addr = resolve(label)?;
                     bytes.extend_from_slice(&encode_instr(&Instr::JpAbs { cond: *cond, addr })?);
                 }
-                ModelOp::CallLabel { label } => {
+                ModelOp::CallLabel { cond, label } => {
                     let addr = resolve(label)?;
-                    bytes.extend_from_slice(&encode_instr(&Instr::Call { cond: None, addr })?);
+                    bytes.extend_from_slice(&encode_instr(&Instr::Call { cond: *cond, addr })?);
                 }
                 ModelOp::Ld16Label { dst, label, off } => {
                     let addr = i32::from(resolve(label)?) + off;

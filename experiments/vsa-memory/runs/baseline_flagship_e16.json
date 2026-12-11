@@ -1,0 +1,139 @@
+{
+  "name": "baseline_flagship_e16",
+  "cfg_meta": {
+    "kind": "GBModel hardened export",
+    "path": "/home/bkase/gbllm-spark/training/artifacts/student_scifi_moe_d192x16",
+    "config": {
+      "d_model": 192,
+      "d_ff": 384,
+      "n_blocks": 6,
+      "state_slots": 192,
+      "n_experts": 16,
+      "vocab": 1024,
+      "router_rank": null,
+      "router_type": "ternary_norm",
+      "router_temperature": 1.0,
+      "router_st_gate": false,
+      "qat_weights": false,
+      "qat_acts": true,
+      "lambda_zrouter": 0.001,
+      "lambda_balance": 0.01
+    }
+  },
+  "status": "ok",
+  "param_count": 14500224,
+  "final": {
+    "seq_len": 256,
+    "lanes": 64,
+    "max_batches": 40,
+    "val_ce": 1.941829189658165,
+    "bpb": 0.9087199642874441,
+    "val_tokens": 655360,
+    "fresh_ce": 2.0017286771908402,
+    "fresh_bpb": 0.9367512012830524,
+    "pos_ce": {
+      "0_31": 2.4265223543159666,
+      "32_63": 1.9546623557806018,
+      "64_127": 1.937737817969173,
+      "128_255": 1.9392922678729518
+    },
+    "recall_ce_16_63": 4.115666876320438,
+    "recall_count_16_63": 5569,
+    "recall_ce_64_255": 4.053560939479518,
+    "recall_count_64_255": 5550,
+    "recall_count": 11119,
+    "rare_first_ce": 3.720735369852979,
+    "rare_first_count": 68128,
+    "entity_vocab_size": 247
+  },
+  "generation": {
+    "config": {
+      "top_k": 4,
+      "temperature": 0.6,
+      "seed": "0x5EED+i",
+      "max_new_tokens": 64,
+      "ngram_unit": "lowercase words of continuation"
+    },
+    "distinct_2": 0.8843537414965986,
+    "distinct_3": 0.958041958041958,
+    "repeat_4gram": 0.0,
+    "entity_hits": 0,
+    "entity_total": 7,
+    "entity_prompts_with_hit": 0,
+    "samples": [
+      {
+        "prompt": "Deep in the forest",
+        "text": "Deep in the forest...\n\nWith her heart racing, she walked through the forest, where the trees whispered secrets. Each step felt like a whisper in the wind. Suddenly, she heard a noise behind her. She turned, and a shadow moved. It was the source of",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The ancient dragon",
+        "text": "The ancient dragon, and the dragon's hearts. It was a success.\n\nThey decided to help them find the puzzle. \"It's a riddle!\" it said, pointing to a nearby tree. \"I can take you",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The wizard cast",
+        "text": "The wizard castle and a bright rainbow. \"I will make you happy!\" he said with a grin. The fairy said, \"You have a kind heart.\"\n\nThey talked for hours, and the girl felt warmth in her heart. She realized that the real treasure was the",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The robot opened",
+        "text": "The robot opened up. \"Thank you, Earth friend!\" the alien said, \"I am a spaceship!\"\n\nThe aliens were amazed. \"How can we help?\" he asked. The alien explained they needed to find a new home. \"I can help",
+        "distinct_2": 0.9705882352941176,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "A spaceship landed",
+        "text": "A spaceship landed. The crew was in trouble. They could see the future, but they did not listen. They had no matter where the mission was.\n\nAfter many days, the girl returned to the village. She felt proud of her friends. She",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "text": "Captain Zara boarded the silver starship Nova. She had a big smile and a cape. She wanted to make a robot instead of technology. \"Here, we can help you,\" he said with a smile.\n\nThey shared their dreams and hopes, their hearts grew big",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Zara",
+          "Nova"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "text": "Dr. Kai found a glowing blue crystal on Mars. When it was ready, it was a riddle! The carrot looked at her with wide eyes. \"I found it! We found it!\" she exclaimed. The girl felt a rush of happiness. \"I am a hero!\" she said,",
+        "distinct_2": 0.9428571428571428,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Kai",
+          "crystal",
+          "Mars"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "text": "The android unit Seven warned Commander Rex about Spark, a group that helped others.\n\nAs the sun set, the girl returned home. She told her family about her adventure. They listened with wide eyes, and her heart filled with joy. She realized that the real treasure was her courage.\n\nFrom",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Seven",
+          "Rex"
+        ],
+        "entity_hits": []
+      }
+    ]
+  },
+  "eval_seconds": 5.211084365844727
+}

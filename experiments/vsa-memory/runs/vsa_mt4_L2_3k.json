@@ -1,0 +1,829 @@
+{
+  "name": "vsa_mt4_L2_3k",
+  "cfg_meta": {
+    "kind": "MultiStateGBModel",
+    "track": "A",
+    "preset": "mt4_L2",
+    "state_slots_total": 384,
+    "model_type": "vsa_multistate",
+    "base": {
+      "d_model": 192,
+      "d_ff": 384,
+      "n_blocks": 6,
+      "state_slots": 192,
+      "n_experts": 1,
+      "vocab": 1024,
+      "router_rank": null,
+      "router_type": "ternary_norm",
+      "router_temperature": 1.0,
+      "router_st_gate": false,
+      "qat_weights": false,
+      "qat_acts": false,
+      "lambda_zrouter": 0.001,
+      "lambda_balance": 0.01
+    },
+    "states": [
+      {
+        "kind": "mt4",
+        "slots": 192,
+        "position": 0,
+        "n_read_heads": 1,
+        "bypass": false,
+        "tie_kq": false,
+        "select_query": false,
+        "kq_share": 1,
+        "sign_window": 1.0,
+        "write_frac": 0.5,
+        "thr_momentum": 0.05,
+        "ternary_window_mult": 2.0,
+        "band_shifts": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "decay_rates": [
+          0.5,
+          0.75,
+          0.875,
+          0.9375
+        ]
+      },
+      {
+        "kind": "mt4",
+        "slots": 192,
+        "position": 3,
+        "n_read_heads": 1,
+        "bypass": false,
+        "tie_kq": false,
+        "select_query": false,
+        "kq_share": 1,
+        "sign_window": 1.0,
+        "write_frac": 0.5,
+        "thr_momentum": 0.05,
+        "ternary_window_mult": 2.0,
+        "band_shifts": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "decay_rates": [
+          0.5,
+          0.75,
+          0.875,
+          0.9375
+        ]
+      }
+    ]
+  },
+  "status": "ok",
+  "hparams": {
+    "steps": 3000,
+    "seq_len": 256,
+    "lanes": 64,
+    "lr_peak": 0.0025,
+    "warmup_frac": 0.35,
+    "seed": 0,
+    "distill": true,
+    "aux_weight": 1.0,
+    "eval_every": 500,
+    "lr_warmup_steps": 200,
+    "hard_lr_floor_mult": 0.1,
+    "distill_temperature": 2.0,
+    "distill_weight_start": 0.5,
+    "distill_weight_end": 0.65,
+    "weight_decay": 0.01,
+    "grad_clip": 1.0,
+    "ternary_calib_delta": 0.7,
+    "eval_batches": 40,
+    "teacher": "/home/bkase/gbllm-spark/training/artifacts/teacher_scifi_tx640",
+    "dataset": "/home/bkase/gbllm-spark/training/artifacts/ds_scifi_1024"
+  },
+  "param_count": 1233024,
+  "has_qat": true,
+  "verify": {
+    "hard_qat": true,
+    "causal_ok": true,
+    "max_future_leak": 0.0,
+    "min_input_effect": 1.0337388515472412,
+    "parity_ok": true,
+    "parity_max_diff": 0.0,
+    "final_state_max_diff": 5.7220458984375e-06,
+    "atol": 0.001,
+    "batch": 2,
+    "seq_len": 32,
+    "ok": true
+  },
+  "schedule": {
+    "total_steps": 3000,
+    "warmup_frac": 0.35,
+    "lr_peak": 0.0025,
+    "lr_warmup_steps": 200,
+    "hard_lr_floor_mult": 0.1,
+    "distill_weight_start": 0.5,
+    "distill_weight_end": 0.65,
+    "hard_start_step": 1050
+  },
+  "lock_wait_s": 774.5899732112885,
+  "pre_flip": {
+    "step": 1050,
+    "val_ce": 2.341838449239731,
+    "bpb": 1.095912742116475
+  },
+  "peak_mem_gb": 2.228477952,
+  "train_seconds": 741.3966054916382,
+  "steps_done": 3000,
+  "steps_per_s": 4.046417231719893,
+  "tokens_per_s": 66296.49992449873,
+  "train_log": [
+    {
+      "step": 50,
+      "lr": 0.000625,
+      "qat": false,
+      "loss": 12.780859375,
+      "ce": 6.439239501953125,
+      "kl": 12.683240966796875,
+      "aux": 0.0
+    },
+    {
+      "step": 100,
+      "lr": 0.00125,
+      "qat": false,
+      "loss": 10.705821533203125,
+      "ce": 5.453762817382812,
+      "kl": 10.5041162109375,
+      "aux": 0.0
+    },
+    {
+      "step": 150,
+      "lr": 0.001875,
+      "qat": false,
+      "loss": 7.927019653320312,
+      "ce": 4.188929443359375,
+      "kl": 7.476177978515625,
+      "aux": 0.0
+    },
+    {
+      "step": 200,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 6.254534912109375,
+      "ce": 3.530853271484375,
+      "kl": 5.447366333007812,
+      "aux": 0.0
+    },
+    {
+      "step": 250,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 5.384596557617187,
+      "ce": 3.19958984375,
+      "kl": 4.370013427734375,
+      "aux": 0.0
+    },
+    {
+      "step": 300,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.901466369628906,
+      "ce": 3.006007080078125,
+      "kl": 3.7909194946289064,
+      "aux": 0.0
+    },
+    {
+      "step": 350,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.565786437988281,
+      "ce": 2.8606527709960936,
+      "kl": 3.4102682495117187,
+      "aux": 0.0
+    },
+    {
+      "step": 400,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.35574462890625,
+      "ce": 2.771435546875,
+      "kl": 3.168616943359375,
+      "aux": 0.0
+    },
+    {
+      "step": 450,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.192306213378906,
+      "ce": 2.694274597167969,
+      "kl": 2.996062927246094,
+      "aux": 0.0
+    },
+    {
+      "step": 500,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 4.058074340820313,
+      "ce": 2.6279534912109375,
+      "kl": 2.860242919921875,
+      "aux": 0.0
+    },
+    {
+      "step": 550,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.9638320922851564,
+      "ce": 2.5900778198242187,
+      "kl": 2.747508239746094,
+      "aux": 0.0
+    },
+    {
+      "step": 600,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.868932800292969,
+      "ce": 2.5451344299316405,
+      "kl": 2.64759765625,
+      "aux": 0.0
+    },
+    {
+      "step": 650,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.795673828125,
+      "ce": 2.5094418334960937,
+      "kl": 2.5724636840820314,
+      "aux": 0.0
+    },
+    {
+      "step": 700,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.7158169555664062,
+      "ce": 2.473127593994141,
+      "kl": 2.4853787231445312,
+      "aux": 0.0
+    },
+    {
+      "step": 750,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.686079406738281,
+      "ce": 2.461800842285156,
+      "kl": 2.448556365966797,
+      "aux": 0.0
+    },
+    {
+      "step": 800,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.6203167724609373,
+      "ce": 2.425683898925781,
+      "kl": 2.389265594482422,
+      "aux": 0.0
+    },
+    {
+      "step": 850,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.587970886230469,
+      "ce": 2.414329376220703,
+      "kl": 2.3472830200195314,
+      "aux": 0.0
+    },
+    {
+      "step": 900,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.5246923828125,
+      "ce": 2.3757080078125,
+      "kl": 2.2979689025878907,
+      "aux": 0.0
+    },
+    {
+      "step": 950,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.5001339721679687,
+      "ce": 2.3647427368164062,
+      "kl": 2.270782012939453,
+      "aux": 0.0
+    },
+    {
+      "step": 1000,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.466430358886719,
+      "ce": 2.350871276855469,
+      "kl": 2.2311192321777344,
+      "aux": 0.0
+    },
+    {
+      "step": 1050,
+      "lr": 0.0025,
+      "qat": false,
+      "loss": 3.441040344238281,
+      "ce": 2.3374591064453125,
+      "kl": 2.2071627807617187,
+      "aux": 0.0
+    },
+    {
+      "step": 1100,
+      "lr": 0.0024964963585417804,
+      "qat": true,
+      "loss": 4.844822692871094,
+      "ce": 2.989095458984375,
+      "kl": 3.6991867065429687,
+      "aux": 0.0
+    },
+    {
+      "step": 1150,
+      "lr": 0.0024857208428451837,
+      "qat": true,
+      "loss": 4.124944763183594,
+      "ce": 2.659723205566406,
+      "kl": 2.8972796630859374,
+      "aux": 0.0
+    },
+    {
+      "step": 1200,
+      "lr": 0.0024677418762640707,
+      "qat": true,
+      "loss": 4.16166015625,
+      "ce": 2.6839840698242186,
+      "kl": 2.8998321533203124,
+      "aux": 0.0
+    },
+    {
+      "step": 1250,
+      "lr": 0.0024426760592958187,
+      "qat": true,
+      "loss": 4.107017517089844,
+      "ce": 2.6458905029296873,
+      "kl": 2.845895080566406,
+      "aux": 0.0
+    },
+    {
+      "step": 1300,
+      "lr": 0.002410685953382013,
+      "qat": true,
+      "loss": 4.080873718261719,
+      "ce": 2.630399169921875,
+      "kl": 2.8041207885742185,
+      "aux": 0.0
+    },
+    {
+      "step": 1350,
+      "lr": 0.0023719790266351166,
+      "qat": true,
+      "loss": 4.0562451171875,
+      "ce": 2.6133648681640627,
+      "kl": 2.7688565063476562,
+      "aux": 0.0
+    },
+    {
+      "step": 1400,
+      "lr": 0.0023268063083281554,
+      "qat": true,
+      "loss": 4.036449890136719,
+      "ce": 2.6014633178710938,
+      "kl": 2.73353759765625,
+      "aux": 0.0
+    },
+    {
+      "step": 1450,
+      "lr": 0.0022754607608735464,
+      "qat": true,
+      "loss": 4.014844055175781,
+      "ce": 2.586447448730469,
+      "kl": 2.7011798095703123,
+      "aux": 0.0
+    },
+    {
+      "step": 1500,
+      "lr": 0.0022182753798494423,
+      "qat": true,
+      "loss": 3.9963555908203126,
+      "ce": 2.5744082641601564,
+      "kl": 2.6695587158203127,
+      "aux": 0.0
+    },
+    {
+      "step": 1550,
+      "lr": 0.002155621034395621,
+      "qat": true,
+      "loss": 3.9808306884765625,
+      "ce": 2.559308624267578,
+      "kl": 2.649660339355469,
+      "aux": 0.0
+    },
+    {
+      "step": 1600,
+      "lr": 0.0020879040619848008,
+      "qat": true,
+      "loss": 3.9557308959960937,
+      "ce": 2.5420793151855468,
+      "kl": 2.6162237548828124,
+      "aux": 0.0
+    },
+    {
+      "step": 1650,
+      "lr": 0.0020155636331682077,
+      "qat": true,
+      "loss": 3.9302877807617187,
+      "ce": 2.528354034423828,
+      "kl": 2.57618896484375,
+      "aux": 0.0
+    },
+    {
+      "step": 1700,
+      "lr": 0.0019390689033860228,
+      "qat": true,
+      "loss": 3.910453186035156,
+      "ce": 2.508085174560547,
+      "kl": 2.558887176513672,
+      "aux": 0.0
+    },
+    {
+      "step": 1750,
+      "lr": 0.0018589159703143285,
+      "qat": true,
+      "loss": 3.915536193847656,
+      "ce": 2.514461669921875,
+      "kl": 2.5387413024902346,
+      "aux": 0.0
+    },
+    {
+      "step": 1800,
+      "lr": 0.001775624656481306,
+      "qat": true,
+      "loss": 3.8950555419921873,
+      "ce": 2.5000875854492186,
+      "kl": 2.5101531982421874,
+      "aux": 0.0
+    },
+    {
+      "step": 1850,
+      "lr": 0.0016897351380186696,
+      "qat": true,
+      "loss": 3.887161865234375,
+      "ce": 2.491688232421875,
+      "kl": 2.4938072204589843,
+      "aux": 0.0
+    },
+    {
+      "step": 1900,
+      "lr": 0.0016018044414121706,
+      "qat": true,
+      "loss": 3.8737152099609373,
+      "ce": 2.4798484802246095,
+      "kl": 2.473940582275391,
+      "aux": 0.0
+    },
+    {
+      "step": 1950,
+      "lr": 0.0015124028309710866,
+      "qat": true,
+      "loss": 3.854797058105469,
+      "ce": 2.4651776123046876,
+      "kl": 2.4496896362304685,
+      "aux": 0.0
+    },
+    {
+      "step": 2000,
+      "lr": 0.0014221101104453496,
+      "qat": true,
+      "loss": 3.854634094238281,
+      "ce": 2.465773010253906,
+      "kl": 2.4318272399902345,
+      "aux": 0.0
+    },
+    {
+      "step": 2050,
+      "lr": 0.0013315118627757374,
+      "qat": true,
+      "loss": 3.852955322265625,
+      "ce": 2.4610772705078126,
+      "kl": 2.4208119201660154,
+      "aux": 0.0
+    },
+    {
+      "step": 2100,
+      "lr": 0.001241195652363797,
+      "qat": true,
+      "loss": 3.8381512451171873,
+      "ce": 2.4492251586914064,
+      "kl": 2.3996226501464846,
+      "aux": 0.0
+    },
+    {
+      "step": 2150,
+      "lr": 0.0011517472144912304,
+      "qat": true,
+      "loss": 3.824593505859375,
+      "ce": 2.4373785400390626,
+      "kl": 2.3808506774902343,
+      "aux": 0.0
+    },
+    {
+      "step": 2200,
+      "lr": 0.0010637466566018323,
+      "qat": true,
+      "loss": 3.812408752441406,
+      "ce": 2.4271380615234377,
+      "kl": 2.361932373046875,
+      "aux": 0.0
+    },
+    {
+      "step": 2250,
+      "lr": 0.0009777646960821085,
+      "qat": true,
+      "loss": 3.8240472412109376,
+      "ce": 2.43134521484375,
+      "kl": 2.359125213623047,
+      "aux": 0.0
+    },
+    {
+      "step": 2300,
+      "lr": 0.0008943589589400235,
+      "qat": true,
+      "loss": 3.7970989990234374,
+      "ce": 2.4134130859375,
+      "kl": 2.328688201904297,
+      "aux": 0.0
+    },
+    {
+      "step": 2350,
+      "lr": 0.0008140703633863581,
+      "qat": true,
+      "loss": 3.812699279785156,
+      "ce": 2.416514892578125,
+      "kl": 2.334624786376953,
+      "aux": 0.0
+    },
+    {
+      "step": 2400,
+      "lr": 0.0007374196117725484,
+      "qat": true,
+      "loss": 3.78251220703125,
+      "ce": 2.393359832763672,
+      "kl": 2.3080120849609376,
+      "aux": 0.0
+    },
+    {
+      "step": 2450,
+      "lr": 0.0006649038136361231,
+      "qat": true,
+      "loss": 3.7816607666015627,
+      "ce": 2.3949240112304686,
+      "kl": 2.289353942871094,
+      "aux": 0.0
+    },
+    {
+      "step": 2500,
+      "lr": 0.0005969932617545991,
+      "qat": true,
+      "loss": 3.7838394165039064,
+      "ce": 2.390054016113281,
+      "kl": 2.286494140625,
+      "aux": 0.0
+    },
+    {
+      "step": 2550,
+      "lr": 0.0005341283821163515,
+      "qat": true,
+      "loss": 3.7758367919921874,
+      "ce": 2.384644012451172,
+      "kl": 2.267930755615234,
+      "aux": 0.0
+    },
+    {
+      "step": 2600,
+      "lr": 0.00047671687758907397,
+      "qat": true,
+      "loss": 3.7821731567382812,
+      "ce": 2.387615051269531,
+      "kl": 2.2592317199707033,
+      "aux": 0.0
+    },
+    {
+      "step": 2650,
+      "lr": 0.0004251310838102333,
+      "qat": true,
+      "loss": 3.765802917480469,
+      "ce": 2.3720333862304686,
+      "kl": 2.2439753723144533,
+      "aux": 0.0
+    },
+    {
+      "step": 2700,
+      "lr": 0.00037970555444758315,
+      "qat": true,
+      "loss": 3.777257080078125,
+      "ce": 2.3755186462402342,
+      "kl": 2.2429132080078125,
+      "aux": 0.0
+    },
+    {
+      "step": 2750,
+      "lr": 0.00034073489149025047,
+      "qat": true,
+      "loss": 3.7711148071289062,
+      "ce": 2.3657710266113283,
+      "kl": 2.2349478149414064,
+      "aux": 0.0
+    },
+    {
+      "step": 2800,
+      "lr": 0.00030847183464178786,
+      "qat": true,
+      "loss": 3.7647189331054687,
+      "ce": 2.3589117431640627,
+      "kl": 2.2220829772949218,
+      "aux": 0.0
+    },
+    {
+      "step": 2850,
+      "lr": 0.00028312562220621137,
+      "qat": true,
+      "loss": 3.7618988037109373,
+      "ce": 2.3567243957519532,
+      "kl": 2.207663879394531,
+      "aux": 0.0
+    },
+    {
+      "step": 2900,
+      "lr": 0.0002648606340973077,
+      "qat": true,
+      "loss": 3.7845208740234373,
+      "ce": 2.363872222900391,
+      "kl": 2.218572998046875,
+      "aux": 0.0
+    },
+    {
+      "step": 2950,
+      "lr": 0.000253795325771816,
+      "qat": true,
+      "loss": 3.767454833984375,
+      "ce": 2.3492976379394532,
+      "kl": 2.2014566040039063,
+      "aux": 0.0
+    },
+    {
+      "step": 3000,
+      "lr": 0.00025000146000033526,
+      "qat": true,
+      "loss": 3.785762939453125,
+      "ce": 2.354531555175781,
+      "kl": 2.20856689453125,
+      "aux": 0.0
+    }
+  ],
+  "val_curve": [
+    {
+      "step": 500,
+      "val_ce": 2.621342325210571,
+      "bpb": 1.2241694890399581,
+      "qat": false
+    },
+    {
+      "step": 1000,
+      "val_ce": 2.3646123886108397,
+      "bpb": 1.1042763517392784,
+      "qat": false
+    },
+    {
+      "step": 1500,
+      "val_ce": 2.572309708595276,
+      "bpb": 1.2012712080138748,
+      "qat": true
+    },
+    {
+      "step": 2000,
+      "val_ce": 2.478200817108154,
+      "bpb": 1.1573222615150036,
+      "qat": true
+    },
+    {
+      "step": 2500,
+      "val_ce": 2.408742570877075,
+      "bpb": 1.1248851910185043,
+      "qat": true
+    }
+  ],
+  "final_qat": true,
+  "eval_seconds": 4.9302825927734375,
+  "final": {
+    "seq_len": 256,
+    "lanes": 64,
+    "max_batches": 40,
+    "val_ce": 2.3754667937755585,
+    "bpb": 1.1116498358878497,
+    "val_tokens": 655360,
+    "fresh_ce": 2.4115987629978917,
+    "fresh_bpb": 1.1285585606000104,
+    "pos_ce": {
+      "0_31": 2.6664102775976066,
+      "32_63": 2.395230859331787,
+      "64_127": 2.369245918421075,
+      "128_255": 2.3731642825528976
+    },
+    "recall_ce_16_63": 4.578645031806232,
+    "recall_count_16_63": 5569,
+    "recall_ce_64_255": 4.580618049690315,
+    "recall_count_64_255": 5550,
+    "recall_count": 11119,
+    "rare_first_ce": 4.405845480829743,
+    "rare_first_count": 68128,
+    "entity_vocab_size": 247
+  },
+  "generation": {
+    "config": {
+      "top_k": 4,
+      "temperature": 0.6,
+      "seed": "0x5EED+i",
+      "max_new_tokens": 64,
+      "ngram_unit": "lowercase words of continuation"
+    },
+    "distinct_2": 0.7423312883435583,
+    "distinct_3": 0.8805031446540881,
+    "repeat_4gram": 0.009187613999088018,
+    "entity_hits": 0,
+    "entity_total": 7,
+    "entity_prompts_with_hit": 0,
+    "samples": [
+      {
+        "prompt": "Deep in the forest",
+        "text": "Deep in the forest, but I was not just for himself. There was a prison, and he felt a pull to face the challenge. He could see the world below, and he could see himself.\n\nAs he wandered, he heard a voice from behind him",
+        "distinct_2": 0.925,
+        "distinct_3": 0.9743589743589743,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The ancient dragon",
+        "text": "The ancient dragon with a smile. They were faster than ever. They were afraid, and they could help them fast. They were not just a machine, but the best friend had found a pirate.\n\nIn a flash, they found a small door",
+        "distinct_2": 0.9210526315789473,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The wizard cast",
+        "text": "The wizard castle. They were not just forgotten but could not be alone. The people were scary and kind.\n\nAt the top of the town, a girl named Kim, who was not just about to be. She wanted to help but also about the future.",
+        "distinct_2": 0.9761904761904762,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "The robot opened",
+        "text": "The robot opened the castle. It was not just about the past buttons. He thought it could lead to something new. He felt a pull towards the castle. He was not just for the prission, but he could not find the prize.\n\nAs",
+        "distinct_2": 0.9230769230769231,
+        "distinct_3": 0.9736842105263158,
+        "repeat_4gram": 0.0
+      },
+      {
+        "prompt": "A spaceship landed",
+        "text": "A spaceship landed on the shore. A boy named Samuel, and Leo, who was afraid of the kite. He was afraid of the rainbow, and he was ready to find the treasure.\n\nHe gathered the maps and a castle. He",
+        "distinct_2": 0.8888888888888888,
+        "distinct_3": 0.9428571428571428,
+        "repeat_4gram": 0.02941176470588236
+      },
+      {
+        "prompt": "Captain Zara boarded the silver starship Nova. She",
+        "text": "Captain Zara boarded the silver starship Nova. She had a secret mission to find the truth, but she was ready for the first time.\n\nIn the end, the fairies of the ruins, the crew would always carry the pirate. The pirates were not just for",
+        "distinct_2": 1.0,
+        "distinct_3": 1.0,
+        "repeat_4gram": 0.0,
+        "entities": [
+          "Zara",
+          "Nova"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+        "text": "Dr. Kai found a glowing blue crystal on Mars. When it was just forgotten, but it was not just for him. He felt a rush of hope and fear. He knew he had to been here, but he could not be alone. He thought he could not find himself, but he could not let his fears.\n\n",
+        "distinct_2": 0.8666666666666667,
+        "distinct_3": 0.9318181818181818,
+        "repeat_4gram": 0.023255813953488413,
+        "entities": [
+          "Kai",
+          "crystal",
+          "Mars"
+        ],
+        "entity_hits": []
+      },
+      {
+        "prompt": "The android unit Seven warned Commander Rex about",
+        "text": "The android unit Seven warned Commander Rex about the Great Star. It was a place of dreams and courage.\n\nAs the sun set, the boy felt a warm glow inside. He knew he had to find the treasure of all. He would find the treasure he had found. He would find out his friends and the treasure he had",
+        "distinct_2": 0.84,
+        "distinct_3": 0.9183673469387755,
+        "repeat_4gram": 0.02083333333333337,
+        "entities": [
+          "Seven",
+          "Rex"
+        ],
+        "entity_hits": []
+      }
+    ]
+  },
+  "wall_seconds": 1525.0530323982239
+}

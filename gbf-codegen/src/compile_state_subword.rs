@@ -11,13 +11,16 @@ use gbf_data::bpe::BpeModel;
 use gbf_foundation::sha256;
 use gbf_kernel::asm_impl_shell::{
     SUBWORD_FONT_BYTES, SUBWORD_NEWLINE_BYTE, SubwordShellRom,
-    build_state_subword_shell_rom_with_seed, is_supported_interactive_subword_topology,
+    build_state_subword_shell_rom_with_seed,
 };
 use gbf_kernel::asm_impl_state::{
     PagedHeadStorage, S_RNG_ADDR, S_SAMPLED_ADDR, S_SAMPLED_HI_ADDR, WeightLowering,
 };
 use gbf_kernel::decode::{SamplerConfig, SamplerConfigError};
-use gbf_kernel::state_model_ref::{IntStateLoweredModel, StateTopology};
+use gbf_kernel::state_model_ref::{
+    HOPFIELD_INT_SEMANTICS_VERSION, HopfieldCheckpoint, IntStateLoweredModel, LogitPaging,
+    StateTopology,
+};
 use serde::Serialize;
 
 use crate::import_state_checkpoint::{StateCheckpointImportError, import_state_checkpoint};
@@ -47,6 +50,63 @@ impl Default for InteractiveSubwordCompileOptions {
     }
 }
 
+/// Program-level admission check for the interactive subword profile.
+///
+/// Dense paged-vocabulary checkpoints are always admitted. Production MoE
+/// checkpoints must be `d_model = 192`, `d_ff in {384, 512}`,
+/// `state_slots = 192`, `4 <= n_blocks <= 8` (the 5-block champion MoE
+/// included), `2 <= n_experts <= 28`, `vocab in {1024, 2048}`, paged logits.
+///
+/// This is the compiler IR's admission rule. The ROM backend applies the same
+/// geometry gate in
+/// `gbf_kernel::asm_impl_shell::is_supported_interactive_subword_topology`
+/// and fails loud at the ROM stage on anything it cannot emit (including
+/// Hopfield geometries its fixed kernels cannot encode), never silently.
+#[must_use]
+pub fn is_admissible_interactive_subword_topology(t: StateTopology) -> bool {
+    if t.logit_paging != LogitPaging::Paged {
+        return false;
+    }
+    if !t.is_moe() {
+        return true;
+    }
+    t.d_model == 192
+        && matches!(t.d_ff, 384 | 512)
+        && t.state_slots == 192
+        && (4..=8).contains(&t.n_blocks)
+        && (2..=28).contains(&t.n_experts)
+        && matches!(t.vocab, 1024 | 2048)
+}
+
+/// Program facts of the optional split-head binary-key Hopfield memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HopfieldProgramFacts {
+    pub int_semantics: &'static str,
+    pub cache_len: usize,
+    pub key_bits: usize,
+    pub val_dim: usize,
+    pub n_heads: usize,
+    pub lut_units: u32,
+    pub write_after_block: usize,
+    pub read_after_blocks: Vec<usize>,
+}
+
+impl HopfieldProgramFacts {
+    #[must_use]
+    pub fn from_checkpoint(h: &HopfieldCheckpoint) -> Self {
+        Self {
+            int_semantics: HOPFIELD_INT_SEMANTICS_VERSION,
+            cache_len: h.geometry.cache_len,
+            key_bits: h.geometry.key_bits,
+            val_dim: h.geometry.val_dim,
+            n_heads: h.geometry.n_heads,
+            lut_units: h.geometry.lut_units,
+            write_after_block: h.write_after_block,
+            read_after_blocks: h.read_after_blocks(),
+        }
+    }
+}
+
 /// Narrow, truthful IR for the model class this backend actually accepts.
 ///
 /// This is intentionally not `DenseBigramProgram` and not a fabricated
@@ -58,18 +118,21 @@ pub struct StatefulSubwordProgram {
     pub id_bytes: Vec<Vec<u8>>,
     pub merges: Vec<(u16, u16)>,
     pub max_token_bytes: usize,
+    /// Optional split-head binary-key Hopfield memory carried by the export.
+    pub hopfield: Option<HopfieldProgramFacts>,
 }
 
 impl StatefulSubwordProgram {
     fn from_tokenizer(
         topology: StateTopology,
+        hopfield: Option<&HopfieldCheckpoint>,
         tokenizer: &BpeModel,
     ) -> Result<Self, InteractiveSubwordCompileError> {
-        if !is_supported_interactive_subword_topology(topology) {
+        if !is_admissible_interactive_subword_topology(topology) {
             return Err(InteractiveSubwordCompileError::UnsupportedProgram {
                 reason: format!(
                     "interactive subword profile requires a dense paged-vocabulary recurrent checkpoint \
-                     or production MoE paged checkpoint (d192/ff in {{384, 512}}/slots192/6..=8blk, 2<=E<=28, V in {{1024, 2048}}); \
+                     or production MoE paged checkpoint (d192/ff in {{384, 512}}/slots192/4..=8blk, 2<=E<=28, V in {{1024, 2048}}); \
                      got d_model={} d_ff={} slots={} blocks={} experts={} vocab={} paging={:?}",
                     topology.d_model,
                     topology.d_ff,
@@ -103,6 +166,7 @@ impl StatefulSubwordProgram {
             id_bytes,
             merges: tokenizer.merges().to_vec(),
             max_token_bytes: tokenizer.max_token_len(),
+            hopfield: hopfield.map(HopfieldProgramFacts::from_checkpoint),
         })
     }
 }
@@ -139,6 +203,10 @@ pub struct StatefulSubwordProgramFacts {
     pub tokenizer_merges: usize,
     pub max_token_bytes: usize,
     pub operations: Vec<&'static str>,
+    /// Present only for Hopfield-memory exports (omitted from the report JSON
+    /// otherwise, so pre-Hopfield build reports are byte-identical).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hopfield: Option<HopfieldProgramFacts>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -356,9 +424,16 @@ pub fn compile_interactive_subword(
         .map_err(|error| InteractiveSubwordCompileError::Tokenizer(error.to_string()))?;
     let tokenizer = BpeModel::from_json(tokenizer_text)
         .map_err(|error| InteractiveSubwordCompileError::Tokenizer(error.to_string()))?;
-    let program = StatefulSubwordProgram::from_tokenizer(bundle.topology, &tokenizer)?;
+    let program = StatefulSubwordProgram::from_tokenizer(
+        bundle.topology,
+        bundle.checkpoint.hopfield(),
+        &tokenizer,
+    )?;
     let lowered_model = IntStateLoweredModel::lower(&bundle.checkpoint)
         .map_err(|error| InteractiveSubwordCompileError::Lowering(error.to_string()))?;
+    // A Hopfield memory is lowered by the LR35902 backend (KV ring in MBC5
+    // SRAM banks 1..2, dedicated retrieval bank, prefix-only prompt prefill);
+    // geometries its fixed kernels cannot encode fail at ROM planning.
     let sampler = SamplerConfig::from_temperature(
         options.top_k,
         lowered_model.logit_dequant_step(),
@@ -418,6 +493,7 @@ pub fn compile_interactive_subword(
                 "u16 token feedback",
                 "literal-byte transcript render",
             ],
+            hopfield: program.hopfield.clone(),
         },
         sampler: InteractiveSubwordSamplerFacts {
             top_k: sampler.k(),
@@ -438,7 +514,11 @@ pub fn compile_interactive_subword(
             } else {
                 "MBC5"
             },
-            cartridge_ram_bytes: if rom.rom[0x0149] == 0x02 { 8 * 1024 } else { 0 },
+            cartridge_ram_bytes: match rom.rom[0x0149] {
+                0x02 => 8 * 1024,
+                0x03 => 32 * 1024,
+                _ => 0,
+            },
             driver_bytes: rom.driver_bytes,
             ui_bank_bytes: rom.ui_bank_bytes,
             tokenizer_bank_bytes: rom.tokenizer_bank_bytes,
@@ -485,7 +565,16 @@ pub fn interactive_subword_symbols(rom: &SubwordShellRom) -> String {
          00:{:04x} subword_prompt_token_len\n\
          00:{S_RNG_ADDR:04x} subword_rng\n\
          00:{S_SAMPLED_ADDR:04x} subword_sampled_lo\n\
-         00:{S_SAMPLED_HI_ADDR:04x} subword_sampled_hi\n",
+         00:{S_SAMPLED_HI_ADDR:04x} subword_sampled_hi\n\
+         00:{:04x} subword_ui_tick\n\
+         00:{:04x} subword_ui_state\n\
+         00:{:04x} subword_ui_phase\n\
+         00:{:04x} subword_story_line\n\
+         00:{:04x} subword_story_col\n\
+         00:{:04x} subword_ui_tel_routed\n\
+         00:{:04x} subword_ui_tel_experts\n\
+         00:{:04x} subword_ui_beats\n\
+         00:{:04x} subword_ui_meter_px\n",
         rom.idle_pc,
         rom.tokenize_done_pc,
         rom.warm_boundary_pc,
@@ -496,6 +585,15 @@ pub fn interactive_subword_symbols(rom: &SubwordShellRom) -> String {
         rom.prompt_byte_len_addr,
         rom.prompt_ids_addr,
         rom.prompt_token_len_addr,
+        rom.driver_labels.get("ui_tick").copied().unwrap_or(0),
+        rom.oracle_wram.state,
+        rom.oracle_wram.phase,
+        rom.oracle_wram.line,
+        rom.oracle_wram.col,
+        rom.oracle_wram.tel_routed,
+        rom.oracle_wram.tel_exp,
+        rom.oracle_wram.beats,
+        rom.oracle_wram.px,
     )
 }
 
@@ -585,29 +683,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compiles_synthetic_ternary_norm_moe_export_and_reports_tmac_packed() {
-        let topo = StateTopology {
-            n_experts: 2,
-            ..StateTopology::D192_MOE
-        };
-        let ck = gbf_kernel::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo, 31);
-        let uniq = format!(
-            "gbf-codegen-tmac-moe-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(uniq);
-        let ckpt_dir = root.join("ckpt");
-        let out_dir = root.join("out");
-        let tok_path = root.join("tokenizer.json");
-        std::fs::create_dir_all(&ckpt_dir).expect("create ckpt dir");
-        crate::import_state_checkpoint::write_synthetic_ternary_norm_moe_export(&ckpt_dir, &ck)
-            .expect("write synthetic ternary_norm export");
-
-        // Build a valid 1024-token gbllm_bpe.v2 artifact.
+    /// Build a valid 1024-token gbllm_bpe.v2 artifact.
+    fn write_test_tokenizer_1024(tok_path: &Path) {
         let mut merges = Vec::with_capacity(1024 - 256);
         let mut id_bytes_hex = serde_json::Map::with_capacity(1024);
         for b in 0..=u8::MAX {
@@ -630,10 +707,174 @@ mod tests {
             "id_bytes_hex": id_bytes_hex,
         });
         std::fs::write(
-            &tok_path,
+            tok_path,
             serde_json::to_vec(&tok_doc).expect("serialize tokenizer"),
         )
         .expect("write tokenizer");
+    }
+
+    #[test]
+    fn program_admission_accepts_4_to_8_block_production_moe_and_covers_the_backend_gate() {
+        let five = StateTopology {
+            n_experts: 27,
+            n_blocks: 5,
+            ..StateTopology::D192_MOE
+        };
+        for n_blocks in 4..=8 {
+            assert!(is_admissible_interactive_subword_topology(StateTopology {
+                n_blocks,
+                ..five
+            }));
+        }
+        for n_blocks in [3, 9] {
+            assert!(!is_admissible_interactive_subword_topology(StateTopology {
+                n_blocks,
+                ..five
+            }));
+        }
+        assert!(!is_admissible_interactive_subword_topology(StateTopology {
+            logit_paging: LogitPaging::SinglePage,
+            ..five
+        }));
+        // Every topology the ROM backend accepts is admitted by the program
+        // rule (the program rule is the superset; the backend widens later).
+        for n_blocks in 1..=10 {
+            for n_experts in [1, 2, 8, 27, 28, 29] {
+                for vocab in [512, 1024, 2048] {
+                    let t = StateTopology {
+                        n_blocks,
+                        n_experts,
+                        vocab,
+                        ..StateTopology::D192_MOE
+                    };
+                    if gbf_kernel::asm_impl_shell::is_supported_interactive_subword_topology(t) {
+                        assert!(is_admissible_interactive_subword_topology(t), "{t:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hopfield_program_facts_serialize_only_when_present() {
+        let h = gbf_kernel::state_model_ref::synthetic_hopfield_checkpoint(
+            192,
+            gbf_kernel::state_model_ref::HopfieldGeometry::CHAMPION,
+            2,
+            &[2, 4],
+            1,
+        );
+        let facts = HopfieldProgramFacts::from_checkpoint(&h);
+        assert_eq!(
+            serde_json::to_value(&facts).expect("serializes"),
+            serde_json::json!({
+                "int_semantics": "hopfield-int-semantics.v1",
+                "cache_len": 128,
+                "key_bits": 192,
+                "val_dim": 48,
+                "n_heads": 4,
+                "lut_units": 32,
+                "write_after_block": 2,
+                "read_after_blocks": [2, 4],
+            })
+        );
+        let mut program = StatefulSubwordProgramFacts {
+            d_model: 192,
+            d_ff: 384,
+            n_blocks: 5,
+            state_slots: 192,
+            n_experts: 27,
+            router_kind: "ternary_norm",
+            vocab: 1024,
+            token_id_width_bits: 16,
+            tokenizer_merges: 768,
+            max_token_bytes: 2,
+            operations: vec![],
+            hopfield: None,
+        };
+        let without = serde_json::to_value(&program).expect("serializes");
+        assert!(
+            without.get("hopfield").is_none(),
+            "absent field keeps report shape"
+        );
+        program.hopfield = Some(facts);
+        let with = serde_json::to_value(&program).expect("serializes");
+        assert_eq!(
+            with["hopfield"]["read_after_blocks"],
+            serde_json::json!([2, 4])
+        );
+    }
+
+    #[test]
+    fn compiles_champion_shaped_hopfield_export_end_to_end() {
+        let topo = StateTopology {
+            n_experts: 2,
+            n_blocks: 5,
+            ..StateTopology::D192_MOE
+        };
+        let ck = gbf_kernel::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo, 41)
+            .with_hopfield(gbf_kernel::state_model_ref::synthetic_hopfield_checkpoint(
+                192,
+                gbf_kernel::state_model_ref::HopfieldGeometry::CHAMPION,
+                2,
+                &[2, 4],
+                41,
+            ))
+            .expect("hopfield attaches");
+        let root = tempfile::tempdir().expect("tempdir");
+        let ckpt_dir = root.path().join("ckpt");
+        let out_dir = root.path().join("out");
+        let tok_path = root.path().join("tokenizer.json");
+        std::fs::create_dir_all(&ckpt_dir).expect("create ckpt dir");
+        crate::import_state_checkpoint::write_synthetic_ternary_norm_moe_export(&ckpt_dir, &ck)
+            .expect("write synthetic hopfield export");
+        write_test_tokenizer_1024(&tok_path);
+        let compiled = compile_interactive_subword(
+            &ckpt_dir,
+            &tok_path,
+            &InteractiveSubwordCompileOptions::default(),
+        )
+        .expect("Hopfield export compiles to an interactive cartridge");
+        assert!(compiled.lowered_model.hopfield.is_some());
+        assert!(compiled.rom.hopfield_bank.is_some());
+        assert!(compiled.rom.layout.hopfield.is_some());
+        let outputs = write_interactive_subword_outputs(&compiled, &out_dir).expect("outputs");
+        let report: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&outputs.report_path).expect("read report"),
+        )
+        .expect("parse report");
+        assert_eq!(report["rom"]["cartridge"], "MBC5+RAM");
+        assert_eq!(report["rom"]["cartridge_ram_bytes"], 32 * 1024);
+        assert_eq!(
+            report["program"]["hopfield"]["int_semantics"],
+            HOPFIELD_INT_SEMANTICS_VERSION
+        );
+        assert!(report["rom"]["bank_count"].as_u64().unwrap() <= 512);
+    }
+
+    #[test]
+    fn compiles_synthetic_ternary_norm_moe_export_and_reports_tmac_packed() {
+        let topo = StateTopology {
+            n_experts: 2,
+            ..StateTopology::D192_MOE
+        };
+        let ck = gbf_kernel::state_model_ref::synthetic_ternary_norm_moe_state_checkpoint(topo, 31);
+        let uniq = format!(
+            "gbf-codegen-tmac-moe-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let ckpt_dir = root.join("ckpt");
+        let out_dir = root.join("out");
+        let tok_path = root.join("tokenizer.json");
+        std::fs::create_dir_all(&ckpt_dir).expect("create ckpt dir");
+        crate::import_state_checkpoint::write_synthetic_ternary_norm_moe_export(&ckpt_dir, &ck)
+            .expect("write synthetic ternary_norm export");
+
+        write_test_tokenizer_1024(&tok_path);
 
         let opts = InteractiveSubwordCompileOptions {
             n_tokens: 4,

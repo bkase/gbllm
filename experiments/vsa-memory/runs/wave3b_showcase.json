@@ -1,0 +1,2148 @@
+{
+  "probes": [
+    [
+      "zara",
+      "Captain Zara piloted the starship Nova toward Mars.",
+      " Suddenly, Captain",
+      " Zara"
+    ],
+    [
+      "kai",
+      "Dr. Kai hid the blue crystal inside the vault.",
+      " Later, Dr.",
+      " Kai"
+    ],
+    [
+      "seven",
+      "Commander Rex ordered unit Seven to open the airlock.",
+      " Unit",
+      " Seven"
+    ],
+    [
+      "nova",
+      "Captain Zara piloted the starship Nova toward Mars.",
+      " The crew loved the starship",
+      " Nova"
+    ],
+    [
+      "crystal",
+      "Dr. Kai hid the blue crystal inside the vault.",
+      " Later, he opened the vault and took the blue",
+      " crystal"
+    ],
+    [
+      "mars",
+      "Captain Zara piloted the starship Nova toward Mars.",
+      " After many days, the ship landed on",
+      " Mars"
+    ],
+    [
+      "zara_far",
+      "Captain Zara piloted the starship Nova toward Mars. The engines hummed softly as the stars drifted past the windows. The crew ate dinner and told old stories about home.",
+      " Suddenly, Captain",
+      " Zara"
+    ],
+    [
+      "kai_far",
+      "Dr. Kai hid the blue crystal inside the vault. The engines hummed softly as the stars drifted past the windows. The crew ate dinner and told old stories about home.",
+      " Later, Dr.",
+      " Kai"
+    ],
+    [
+      "seven_far",
+      "Commander Rex ordered unit Seven to open the airlock. The engines hummed softly as the stars drifted past the windows. The crew ate dinner and told old stories about home.",
+      " Unit",
+      " Seven"
+    ]
+  ],
+  "models": {
+    "flagship_e27": {
+      "meta": {
+        "path": "/home/bkase/gbllm-spark/training/artifacts/student_scifi_moe_d192x27"
+      },
+      "reload_val_ce": 1.9110094845294952,
+      "probes": {
+        "zara": {
+          "context": {
+            "nll_sum": 11.259364306926727,
+            "p_word": 1.2886061857086112e-05,
+            "nll_tokens": [
+              0.9389594197273254,
+              4.537082672119141,
+              4.533299446105957,
+              1.2500227689743042
+            ],
+            "first_info_nll": 4.537082672119141,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              ",",
+              " S",
+              " C",
+              " W"
+            ]
+          },
+          "control": {
+            "nll_sum": 12.154054284095764,
+            "p_word": 5.266975420902697e-06,
+            "nll_tokens": [
+              2.129976749420166,
+              5.1795477867126465,
+              3.88230037689209,
+              0.9622293710708618
+            ],
+            "first_info_nll": 5.1795477867126465,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              ".",
+              ",",
+              " P",
+              " C"
+            ]
+          },
+          "recall_gain": 0.8946899771690369,
+          "prompt_tokens": 32
+        },
+        "kai": {
+          "context": {
+            "nll_sum": 19.326738834381104,
+            "p_word": 4.041140695800363e-09,
+            "nll_tokens": [
+              6.702487945556641,
+              6.126865386962891,
+              6.497385501861572
+            ],
+            "first_info_nll": 6.702487945556641,
+            "greedy_exact": false,
+            "next_top5": [
+              " The",
+              " He",
+              " It",
+              " W",
+              "\n\n"
+            ]
+          },
+          "control": {
+            "nll_sum": 24.66840362548828,
+            "p_word": 1.9348550177480192e-11,
+            "nll_tokens": [
+              7.525941371917725,
+              9.940204620361328,
+              7.2022576332092285
+            ],
+            "first_info_nll": 7.525941371917725,
+            "greedy_exact": false,
+            "next_top5": [
+              " W",
+              " ",
+              " But",
+              " The",
+              " A"
+            ]
+          },
+          "recall_gain": 5.341664791107178,
+          "prompt_tokens": 29
+        },
+        "seven": {
+          "context": {
+            "nll_sum": 24.47703266143799,
+            "p_word": 2.3429325271892614e-11,
+            "nll_tokens": [
+              10.999696731567383,
+              2.720067024230957,
+              10.757268905639648
+            ],
+            "first_info_nll": 10.999696731567383,
+            "greedy_exact": false,
+            "next_top5": [
+              "e",
+              "er",
+              "ter",
+              "ting",
+              "ing"
+            ]
+          },
+          "control": {
+            "nll_sum": 26.658509731292725,
+            "p_word": 2.64457767833531e-12,
+            "nll_tokens": [
+              9.04760456085205,
+              4.0444416999816895,
+              13.566463470458984
+            ],
+            "first_info_nll": 9.04760456085205,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              "ing",
+              ",",
+              " to",
+              "s"
+            ]
+          },
+          "recall_gain": 2.1814770698547363,
+          "prompt_tokens": 29
+        },
+        "nova": {
+          "context": {
+            "nll_sum": 17.493078541010618,
+            "p_word": 2.5284392191401725e-08,
+            "nll_tokens": [
+              5.506430625915527,
+              4.68856143951416,
+              3.0708694458007812,
+              4.187225341796875,
+              0.03999168798327446
+            ],
+            "first_info_nll": 4.68856143951416,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              " and",
+              ".",
+              "s",
+              "'"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.158256828784943,
+            "p_word": 1.7594636321829246e-09,
+            "nll_tokens": [
+              5.080234527587891,
+              6.625770568847656,
+              4.664678573608398,
+              3.637585163116455,
+              0.14998799562454224
+            ],
+            "first_info_nll": 6.625770568847656,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              ",",
+              "'",
+              " and",
+              "!"
+            ]
+          },
+          "recall_gain": 2.6651782877743244,
+          "prompt_tokens": 33
+        },
+        "crystal": {
+          "context": {
+            "nll_sum": 5.067324272159112,
+            "p_word": 0.0062992526969067675,
+            "nll_tokens": [
+              5.028023719787598,
+              0.03919660672545433,
+              9.83428253675811e-05,
+              5.602820692729438e-06
+            ],
+            "first_info_nll": 5.028023719787598,
+            "greedy_exact": false,
+            "next_top5": [
+              " stone",
+              " sky",
+              " light",
+              " flow",
+              " se"
+            ]
+          },
+          "control": {
+            "nll_sum": 5.920190565429948,
+            "p_word": 0.0026846885193812734,
+            "nll_tokens": [
+              5.785173416137695,
+              0.13488256931304932,
+              0.00012003655137959868,
+              1.4543427823809907e-05
+            ],
+            "first_info_nll": 5.785173416137695,
+            "greedy_exact": false,
+            "next_top5": [
+              " stone",
+              " light",
+              " flow",
+              " se",
+              " creature"
+            ]
+          },
+          "recall_gain": 0.8528662932708357,
+          "prompt_tokens": 37
+        },
+        "mars": {
+          "context": {
+            "nll_sum": 3.845913590863347,
+            "p_word": 0.0213668720624351,
+            "nll_tokens": [
+              3.777177572250366,
+              0.06015317142009735,
+              0.008582847192883492
+            ],
+            "first_info_nll": 3.777177572250366,
+            "greedy_exact": false,
+            "next_top5": [
+              " a",
+              " the",
+              " E",
+              " ",
+              " M"
+            ]
+          },
+          "control": {
+            "nll_sum": 4.466935006901622,
+            "p_word": 0.011482455618646767,
+            "nll_tokens": [
+              4.379858016967773,
+              0.06976170092821121,
+              0.01731528900563717
+            ],
+            "first_info_nll": 4.379858016967773,
+            "greedy_exact": false,
+            "next_top5": [
+              " the",
+              " a",
+              " E",
+              " ",
+              " an"
+            ]
+          },
+          "recall_gain": 0.6210214160382748,
+          "prompt_tokens": 38
+        },
+        "zara_far": {
+          "context": {
+            "nll_sum": 11.891298353672028,
+            "p_word": 6.849750335873975e-06,
+            "nll_tokens": [
+              1.6266337633132935,
+              5.308243274688721,
+              4.367915153503418,
+              0.5885061621665955
+            ],
+            "first_info_nll": 5.308243274688721,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              " S",
+              " W",
+              " C",
+              "s"
+            ]
+          },
+          "control": {
+            "nll_sum": 12.154054284095764,
+            "p_word": 5.266975420902697e-06,
+            "nll_tokens": [
+              2.129976749420166,
+              5.1795477867126465,
+              3.88230037689209,
+              0.9622293710708618
+            ],
+            "first_info_nll": 5.1795477867126465,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              ".",
+              ",",
+              " P",
+              " C"
+            ]
+          },
+          "recall_gain": 0.2627559304237366,
+          "prompt_tokens": 73
+        },
+        "kai_far": {
+          "context": {
+            "nll_sum": 20.578012466430664,
+            "p_word": 1.156332513720214e-09,
+            "nll_tokens": [
+              7.335255146026611,
+              7.392365455627441,
+              5.850391864776611
+            ],
+            "first_info_nll": 7.335255146026611,
+            "greedy_exact": false,
+            "next_top5": [
+              " \"",
+              " He",
+              " The",
+              " They",
+              "\n\n"
+            ]
+          },
+          "control": {
+            "nll_sum": 24.66840362548828,
+            "p_word": 1.9348550177480192e-11,
+            "nll_tokens": [
+              7.525941371917725,
+              9.940204620361328,
+              7.2022576332092285
+            ],
+            "first_info_nll": 7.525941371917725,
+            "greedy_exact": false,
+            "next_top5": [
+              " W",
+              " ",
+              " But",
+              " The",
+              " A"
+            ]
+          },
+          "recall_gain": 4.090391159057617,
+          "prompt_tokens": 70
+        },
+        "seven_far": {
+          "context": {
+            "nll_sum": 26.5896098613739,
+            "p_word": 2.8332125784650306e-12,
+            "nll_tokens": [
+              11.471820831298828,
+              3.2883031368255615,
+              11.829485893249512
+            ],
+            "first_info_nll": 11.471820831298828,
+            "greedy_exact": false,
+            "next_top5": [
+              "ing",
+              "e",
+              "es",
+              "t",
+              "er"
+            ]
+          },
+          "control": {
+            "nll_sum": 26.658509731292725,
+            "p_word": 2.64457767833531e-12,
+            "nll_tokens": [
+              9.04760456085205,
+              4.0444416999816895,
+              13.566463470458984
+            ],
+            "first_info_nll": 9.04760456085205,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              "ing",
+              ",",
+              " to",
+              "s"
+            ]
+          },
+          "recall_gain": 0.06889986991882324,
+          "prompt_tokens": 70
+        }
+      },
+      "generations": [
+        {
+          "prompt": "Deep in the forest",
+          "continuation": ",\" the owl said. \"You have the power to change the world.\" The girl felt a spark of hope. She wanted to find it, but how? She decided to take the pearl and seek the treasure.\n\nAs she walked, she met a boy who seemed to"
+        },
+        {
+          "prompt": "The ancient dragon",
+          "continuation": ". The dragon looked sad and lost. \"I am a wise old man who helped a lost star,\" he said. \"You can take your treasure.\"\n\nThe girl thought about this. \"I want to be a hero,\" he said, \"but I will find my way.\" The dragon"
+        },
+        {
+          "prompt": "The wizard cast",
+          "continuation": "le! The king smiled and said, \"You are a true friend!\"\n\nThey played together. The king looked around, and the king felt proud. He knew that even in the rabbit was not just about being alone; it was about sharing moments.\n\n"
+        },
+        {
+          "prompt": "The robot opened",
+          "continuation": " a door to new worlds. They had a new home. It was a special place, but it was filled with laughter and joy.\n\nAs the sun began to set, they knew it was time to go home. \"Thank you for the adventure!\" it said. The girl waved"
+        },
+        {
+          "prompt": "A spaceship landed",
+          "continuation": " on the shore. It had a big red X on it. He felt a spark of excitement and decided to follow it.\n\nAs he walked, he met a girl named Kim. She looked sad and lonely. \"What's wrong?\" he asked gently."
+        },
+        {
+          "prompt": "Captain Zara boarded the silver starship Nova. She",
+          "continuation": " loved to explore the stars, but she felt a warmth in her heart. She wanted to see the world beyond her small, and she could see herself. With a deep breath, she closed her eyes.\n\nAs she walked, the world around her shimmered. There were glow"
+        },
+        {
+          "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+          "continuation": " he touched it, he felt a rush of excitement. The door opened, and a small alien with big eyes.\n\nThe alien looked at the map and said, \"I am a magical place. I can take you to a world of dreams!\" The girl's eyes wid"
+        },
+        {
+          "prompt": "The android unit Seven warned Commander Rex about",
+          "continuation": " the stars. It was hidden in a cave far away, but it was also a place of joy and friendship.\n\nAnne sat on a hill, staring at the stars. They twinkled like diamonds, dreaming of the stars. \"What if I could"
+        },
+        {
+          "prompt": "Captain Zara piloted the starship Nova toward Mars. Suddenly, Captain",
+          "continuation": " Glimmer, a woman named Kim named Rita had a special mission. She wanted to make a difference. She wanted to make a difference. She wanted to make the biggest cookies for everyone. \"L",
+          "first_word": "glimmer",
+          "target_hits": []
+        },
+        {
+          "prompt": "Dr. Kai hid the blue crystal inside the vault. Later, Dr.",
+          "continuation": " The Brontosaurus was not afraid. He wanted to help but did not know how. He thought of a way to make a change. He would take the gold, but he could not resist the stories of those who had come before",
+          "first_word": "the",
+          "target_hits": []
+        },
+        {
+          "prompt": "Commander Rex ordered unit Seven to open the airlock. Unit",
+          "continuation": "e, she was pulled inside. The room smelled of old papers and pictures, each one telling a story. \"I am here to help,\" he said, his voice echoing in the silence. \"I can't be seen.\"",
+          "first_word": "e",
+          "target_hits": []
+        }
+      ]
+    },
+    "champion_e27": {
+      "meta": {
+        "ckpt": "hybrid_b5_split128_n_experts-27_s0_12000",
+        "design": {
+          "n_blocks": 5,
+          "n_experts": 27,
+          "state": "extended",
+          "cache_len": 128,
+          "first_read": 2,
+          "second_read": 4,
+          "token_kv": false,
+          "direct_reads": false,
+          "n_recency_heads": 2,
+          "n_content_heads": 2,
+          "use_copy_pointer": false
+        }
+      },
+      "reload_val_ce": 1.8118355304002762,
+      "probes": {
+        "zara": {
+          "context": {
+            "nll_sum": 9.959930121898651,
+            "p_word": 4.725603809121927e-05,
+            "nll_tokens": [
+              2.88604474067688,
+              3.596907138824463,
+              2.805284023284912,
+              0.6716942191123962
+            ],
+            "first_info_nll": 3.596907138824463,
+            "greedy_exact": false,
+            "next_top5": [
+              "'",
+              ",",
+              " was",
+              " c",
+              " "
+            ]
+          },
+          "control": {
+            "nll_sum": 18.45297384262085,
+            "p_word": 9.682227556861729e-09,
+            "nll_tokens": [
+              5.436861038208008,
+              6.0509843826293945,
+              4.319696426391602,
+              2.6454319953918457
+            ],
+            "first_info_nll": 6.0509843826293945,
+            "greedy_exact": false,
+            "next_top5": [
+              "ed",
+              "t",
+              "ing",
+              " ",
+              "."
+            ]
+          },
+          "recall_gain": 8.493043720722198,
+          "prompt_tokens": 32
+        },
+        "kai": {
+          "context": {
+            "nll_sum": 16.625062465667725,
+            "p_word": 6.023197583076234e-08,
+            "nll_tokens": [
+              5.1736931800842285,
+              6.604972839355469,
+              4.846396446228027
+            ],
+            "first_info_nll": 5.1736931800842285,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              ".",
+              " W",
+              " I",
+              "on"
+            ]
+          },
+          "control": {
+            "nll_sum": 17.054821968078613,
+            "p_word": 3.9190872248065367e-08,
+            "nll_tokens": [
+              6.336704254150391,
+              5.8185858726501465,
+              4.899531841278076
+            ],
+            "first_info_nll": 6.336704254150391,
+            "greedy_exact": false,
+            "next_top5": [
+              " W",
+              " I",
+              ".",
+              " and",
+              "ing"
+            ]
+          },
+          "recall_gain": 0.42975950241088867,
+          "prompt_tokens": 29
+        },
+        "seven": {
+          "context": {
+            "nll_sum": 18.2263240814209,
+            "p_word": 1.2145293828406165e-08,
+            "nll_tokens": [
+              8.519590377807617,
+              2.306197166442871,
+              7.40053653717041
+            ],
+            "first_info_nll": 8.519590377807617,
+            "greedy_exact": false,
+            "next_top5": [
+              "ion",
+              "ing",
+              "ch",
+              "ure",
+              "i"
+            ]
+          },
+          "control": {
+            "nll_sum": 16.948162317276,
+            "p_word": 4.3602021749025576e-08,
+            "nll_tokens": [
+              7.989989280700684,
+              1.902592420578003,
+              7.0555806159973145
+            ],
+            "first_info_nll": 7.989989280700684,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              "ing",
+              "s",
+              "er",
+              ","
+            ]
+          },
+          "recall_gain": -1.2781617641448975,
+          "prompt_tokens": 29
+        },
+        "nova": {
+          "context": {
+            "nll_sum": 19.683805467560887,
+            "p_word": 2.827690694097226e-09,
+            "nll_tokens": [
+              6.8860249519348145,
+              4.252044677734375,
+              4.822957515716553,
+              3.701233386993408,
+              0.021544935181736946
+            ],
+            "first_info_nll": 4.252044677734375,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              " and",
+              ".",
+              " to",
+              "'"
+            ]
+          },
+          "control": {
+            "nll_sum": 24.678817808628082,
+            "p_word": 1.914809642517064e-11,
+            "nll_tokens": [
+              7.315878868103027,
+              6.881402969360352,
+              3.1211605072021484,
+              6.590627670288086,
+              0.769747793674469
+            ],
+            "first_info_nll": 6.881402969360352,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              ",",
+              " and",
+              " in",
+              " a"
+            ]
+          },
+          "recall_gain": 4.995012341067195,
+          "prompt_tokens": 33
+        },
+        "crystal": {
+          "context": {
+            "nll_sum": 8.897874585346926,
+            "p_word": 0.00013667911778405387,
+            "nll_tokens": [
+              7.264203071594238,
+              1.6196162700653076,
+              0.014051786623895168,
+              3.4570634852570947e-06
+            ],
+            "first_info_nll": 7.264203071594238,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              " of",
+              " back",
+              " and",
+              " to"
+            ]
+          },
+          "control": {
+            "nll_sum": 18.402447825297713,
+            "p_word": 1.0184001531608461e-08,
+            "nll_tokens": [
+              6.269231796264648,
+              1.9984369277954102,
+              0.01869404874742031,
+              10.116085052490234
+            ],
+            "first_info_nll": 6.269231796264648,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              " to",
+              " with",
+              " bot",
+              " back"
+            ]
+          },
+          "recall_gain": 9.504573239950787,
+          "prompt_tokens": 37
+        },
+        "mars": {
+          "context": {
+            "nll_sum": 4.254548158496618,
+            "p_word": 0.014199505222092014,
+            "nll_tokens": [
+              4.135965347290039,
+              0.08305998146533966,
+              0.03552282974123955
+            ],
+            "first_info_nll": 4.135965347290039,
+            "greedy_exact": false,
+            "next_top5": [
+              " a",
+              " the",
+              " E",
+              " their",
+              " an"
+            ]
+          },
+          "control": {
+            "nll_sum": 7.960830450057983,
+            "p_word": 0.0003488632835961182,
+            "nll_tokens": [
+              5.5277838706970215,
+              1.756047248840332,
+              0.6769993305206299
+            ],
+            "first_info_nll": 5.5277838706970215,
+            "greedy_exact": false,
+            "next_top5": [
+              " the",
+              " a",
+              "ce",
+              " this",
+              " her"
+            ]
+          },
+          "recall_gain": 3.706282291561365,
+          "prompt_tokens": 38
+        },
+        "zara_far": {
+          "context": {
+            "nll_sum": 10.778465390205383,
+            "p_word": 2.0843562920741952e-05,
+            "nll_tokens": [
+              4.093524932861328,
+              3.0853638648986816,
+              2.9875967502593994,
+              0.6119798421859741
+            ],
+            "first_info_nll": 3.0853638648986816,
+            "greedy_exact": false,
+            "next_top5": [
+              " J",
+              " Leo",
+              " S",
+              " L",
+              " Alex"
+            ]
+          },
+          "control": {
+            "nll_sum": 18.45297384262085,
+            "p_word": 9.682227556861729e-09,
+            "nll_tokens": [
+              5.436861038208008,
+              6.0509843826293945,
+              4.319696426391602,
+              2.6454319953918457
+            ],
+            "first_info_nll": 6.0509843826293945,
+            "greedy_exact": false,
+            "next_top5": [
+              "ed",
+              "t",
+              "ing",
+              " ",
+              "."
+            ]
+          },
+          "recall_gain": 7.674508452415466,
+          "prompt_tokens": 73
+        },
+        "kai_far": {
+          "context": {
+            "nll_sum": 23.193390369415283,
+            "p_word": 8.457432609610203e-11,
+            "nll_tokens": [
+              7.967104434967041,
+              5.990471839904785,
+              9.235814094543457
+            ],
+            "first_info_nll": 7.967104434967041,
+            "greedy_exact": false,
+            "next_top5": [
+              "\n\n",
+              " They",
+              " The",
+              " She",
+              " A"
+            ]
+          },
+          "control": {
+            "nll_sum": 17.054821968078613,
+            "p_word": 3.9190872248065367e-08,
+            "nll_tokens": [
+              6.336704254150391,
+              5.8185858726501465,
+              4.899531841278076
+            ],
+            "first_info_nll": 6.336704254150391,
+            "greedy_exact": false,
+            "next_top5": [
+              " W",
+              " I",
+              ".",
+              " and",
+              "ing"
+            ]
+          },
+          "recall_gain": -6.13856840133667,
+          "prompt_tokens": 70
+        },
+        "seven_far": {
+          "context": {
+            "nll_sum": 17.29328227043152,
+            "p_word": 3.0876135342997487e-08,
+            "nll_tokens": [
+              8.054158210754395,
+              2.863417863845825,
+              6.375706195831299
+            ],
+            "first_info_nll": 8.054158210754395,
+            "greedy_exact": false,
+            "next_top5": [
+              "ing",
+              "ion",
+              "ure",
+              "i",
+              ","
+            ]
+          },
+          "control": {
+            "nll_sum": 16.948162317276,
+            "p_word": 4.3602021749025576e-08,
+            "nll_tokens": [
+              7.989989280700684,
+              1.902592420578003,
+              7.0555806159973145
+            ],
+            "first_info_nll": 7.989989280700684,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              "ing",
+              "s",
+              "er",
+              ","
+            ]
+          },
+          "recall_gain": -0.3451199531555176,
+          "prompt_tokens": 70
+        }
+      },
+      "generations": [
+        {
+          "prompt": "Deep in the forest",
+          "continuation": " near..\n\nAt the riddle, the cool trickle, and the sun warmed the leaves. Alex, a small bird, and even a bunny. He wandered around, looking for the pond. Suddenly, he noticed"
+        },
+        {
+          "prompt": "The ancient dragon",
+          "continuation": "..\n\nThe meror shrowned, and the mountains. The mountains were alive, and the mountains were alive. They danced and sang. The mountains danced around them, and the sun shone brightly"
+        },
+        {
+          "prompt": "The wizard cast",
+          "continuation": ", andy, ho. up. a battlef!.\n\nThe counter turned to a big basket. The cat's catch. \"I am a space problem!\" it shouted. The crew gasped. They had to th"
+        },
+        {
+          "prompt": "The robot opened",
+          "continuation": " up to the bascless..\n\nThe teacher the robot's words. It was not just a trick. It was a message for a robot. It was a teacher. It could help everyone.\n\nThe robot was not just a robot;"
+        },
+        {
+          "prompt": "A spaceship landed",
+          "continuation": " in the mountine.... We a quiver, the snail landed in the center of the pond. It was a beautiful shell, but it was not what he expected.\n\nThe sea was calm, but it"
+        },
+        {
+          "prompt": "Captain Zara boarded the silver starship Nova. She",
+          "continuation": " was on a quest, but she was not afraid.\n\nThe maidnight was taken. She was not afraid of the monster. It was a trickster, but she was determined. She had to"
+        },
+        {
+          "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+          "continuation": " the pearlight was a hero crew. They had never seen the island!\n\nThey sailed on a boat, and the waves crashed against the rocks. The waves werehed the boat as the ship sailed fast. The"
+        },
+        {
+          "prompt": "The android unit Seven warned Commander Rex about",
+          "continuation": " Godstons.\n\nAt the riddle, the old woman stood proudly. The old woman often spoke of a hidden treasure that held the spirits. The woman who once roamed the hills, but"
+        },
+        {
+          "prompt": "Captain Zara piloted the starship Nova toward Mars. Suddenly, Captain",
+          "continuation": " was coming!\n\nThey flew through the sky, and the stars twinkled above them. \"We did it!\" the Great Golden City. They had never seen anything like it. The father felt a rush of joy. \"We",
+          "first_word": "was",
+          "target_hits": []
+        },
+        {
+          "prompt": "Dr. Kai hid the blue crystal inside the vault. Later, Dr.",
+          "continuation": ", dear reader, remember that the best treasure is the best treasures.\n\nAmidst the sun, a young boy named Alex found a map in his attic. It had a map that showed a hidden treasure. He felt a spark of hope, but the map",
+          "first_word": "dear",
+          "target_hits": []
+        },
+        {
+          "prompt": "Commander Rex ordered unit Seven to open the airlock. Unit",
+          "continuation": "ion, a silly message perched near the bush, ready for a jungle.\n\nInside, a boy named Alex loved to explore. He had heard stories of a magical forest where the trees whispered secrets. One day, he met a girl named",
+          "first_word": "ion",
+          "target_hits": []
+        }
+      ]
+    },
+    "teacher_tx640": {
+      "meta": {
+        "path": "/home/bkase/gbllm-spark/training/artifacts/teacher_scifi_tx640"
+      },
+      "probes": {
+        "zara": {
+          "context": {
+            "nll_sum": 1.1045748619362712,
+            "p_word": 0.3313517225313059,
+            "nll_tokens": [
+              0.8737825155258179,
+              0.2121511995792389,
+              0.01605241373181343,
+              0.002588733099400997
+            ],
+            "first_info_nll": 0.2121511995792389,
+            "greedy_exact": true,
+            "next_top5": [
+              " ",
+              " R",
+              " C",
+              " S",
+              " H"
+            ]
+          },
+          "control": {
+            "nll_sum": 15.992302417755127,
+            "p_word": 1.1340476606374464e-07,
+            "nll_tokens": [
+              2.3438334465026855,
+              4.622584342956543,
+              5.637795448303223,
+              3.388089179992676
+            ],
+            "first_info_nll": 4.622584342956543,
+            "greedy_exact": false,
+            "next_top5": [
+              " C",
+              " R",
+              " S",
+              " ",
+              " K"
+            ]
+          },
+          "recall_gain": 14.887727555818856,
+          "prompt_tokens": 32
+        },
+        "kai": {
+          "context": {
+            "nll_sum": 6.941024255938828,
+            "p_word": 0.0009672783490086864,
+            "nll_tokens": [
+              6.92202615737915,
+              0.008584974333643913,
+              0.010413124226033688
+            ],
+            "first_info_nll": 6.92202615737915,
+            "greedy_exact": false,
+            "next_top5": [
+              " The",
+              " ",
+              ".",
+              "\n\n",
+              " He"
+            ]
+          },
+          "control": {
+            "nll_sum": 21.006950855255127,
+            "p_word": 7.53003789763303e-10,
+            "nll_tokens": [
+              6.583904266357422,
+              6.716126441955566,
+              7.706920146942139
+            ],
+            "first_info_nll": 6.583904266357422,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              " The",
+              " T",
+              " He",
+              " They"
+            ]
+          },
+          "recall_gain": 14.065926599316299,
+          "prompt_tokens": 29
+        },
+        "seven": {
+          "context": {
+            "nll_sum": 23.663479804992676,
+            "p_word": 5.285441837172954e-11,
+            "nll_tokens": [
+              11.574861526489258,
+              3.3144702911376953,
+              8.774147987365723
+            ],
+            "first_info_nll": 11.574861526489258,
+            "greedy_exact": false,
+            "next_top5": [
+              "e",
+              "ing",
+              "her",
+              "ting",
+              "i"
+            ]
+          },
+          "control": {
+            "nll_sum": 24.85677433013916,
+            "p_word": 1.6026551022352108e-11,
+            "nll_tokens": [
+              10.893757820129395,
+              4.784799575805664,
+              9.178216934204102
+            ],
+            "first_info_nll": 10.893757820129395,
+            "greedy_exact": false,
+            "next_top5": [
+              "e",
+              "ting",
+              "ing",
+              "ted",
+              "her"
+            ]
+          },
+          "recall_gain": 1.1932945251464844,
+          "prompt_tokens": 29
+        },
+        "nova": {
+          "context": {
+            "nll_sum": 7.239942532032728,
+            "p_word": 0.0007173529837425751,
+            "nll_tokens": [
+              2.0994114875793457,
+              4.738541603088379,
+              0.32803037762641907,
+              0.06492920219898224,
+              0.00902986153960228
+            ],
+            "first_info_nll": 4.738541603088379,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              ".",
+              " and",
+              " ",
+              "s"
+            ]
+          },
+          "control": {
+            "nll_sum": 11.696795474737883,
+            "p_word": 8.320439543842138e-06,
+            "nll_tokens": [
+              3.3360118865966797,
+              5.015212059020996,
+              1.5480799674987793,
+              1.7574546337127686,
+              0.04003692790865898
+            ],
+            "first_info_nll": 5.015212059020996,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              ".",
+              " and",
+              "s",
+              " more"
+            ]
+          },
+          "recall_gain": 4.456852942705154,
+          "prompt_tokens": 33
+        },
+        "crystal": {
+          "context": {
+            "nll_sum": 0.022061183022685782,
+            "p_word": 0.9781803851876332,
+            "nll_tokens": [
+              0.016264136880636215,
+              0.005727072712033987,
+              6.961580220377073e-05,
+              3.576278118089249e-07
+            ],
+            "first_info_nll": 0.016264136880636215,
+            "greedy_exact": true,
+            "next_top5": [
+              " cr",
+              " g",
+              " light",
+              " stone",
+              " st"
+            ]
+          },
+          "control": {
+            "nll_sum": 3.1611391858800744,
+            "p_word": 0.04237743779375567,
+            "nll_tokens": [
+              2.800600528717041,
+              0.360443651676178,
+              9.285972191719338e-05,
+              2.145764938177308e-06
+            ],
+            "first_info_nll": 2.800600528717041,
+            "greedy_exact": false,
+            "next_top5": [
+              " g",
+              " st",
+              " stone",
+              " cr",
+              " j"
+            ]
+          },
+          "recall_gain": 3.1390780028573886,
+          "prompt_tokens": 37
+        },
+        "mars": {
+          "context": {
+            "nll_sum": 2.365431974903913,
+            "p_word": 0.09390872539279638,
+            "nll_tokens": [
+              2.3646626472473145,
+              0.0005272428970783949,
+              0.0002420847595203668
+            ],
+            "first_info_nll": 2.3646626472473145,
+            "greedy_exact": false,
+            "next_top5": [
+              " a",
+              " M",
+              " ",
+              " the",
+              " P"
+            ]
+          },
+          "control": {
+            "nll_sum": 5.9387179456534795,
+            "p_word": 0.0026354062200774787,
+            "nll_tokens": [
+              5.824660778045654,
+              0.11378147453069687,
+              0.00027569307712838054
+            ],
+            "first_info_nll": 5.824660778045654,
+            "greedy_exact": false,
+            "next_top5": [
+              " a",
+              " the",
+              " an",
+              " ",
+              " M"
+            ]
+          },
+          "recall_gain": 3.5732859707495663,
+          "prompt_tokens": 38
+        },
+        "zara_far": {
+          "context": {
+            "nll_sum": 0.7059573330916464,
+            "p_word": 0.49363577411685916,
+            "nll_tokens": [
+              0.06279619038105011,
+              0.636689305305481,
+              0.00395575538277626,
+              0.0025160820223391056
+            ],
+            "first_info_nll": 0.636689305305481,
+            "greedy_exact": true,
+            "next_top5": [
+              " ",
+              " A",
+              " L",
+              " R",
+              " H"
+            ]
+          },
+          "control": {
+            "nll_sum": 15.992302417755127,
+            "p_word": 1.1340476606374464e-07,
+            "nll_tokens": [
+              2.3438334465026855,
+              4.622584342956543,
+              5.637795448303223,
+              3.388089179992676
+            ],
+            "first_info_nll": 4.622584342956543,
+            "greedy_exact": false,
+            "next_top5": [
+              " C",
+              " R",
+              " S",
+              " ",
+              " K"
+            ]
+          },
+          "recall_gain": 15.28634508466348,
+          "prompt_tokens": 73
+        },
+        "kai_far": {
+          "context": {
+            "nll_sum": 7.328189764055423,
+            "p_word": 0.0006567614047881713,
+            "nll_tokens": [
+              7.307637691497803,
+              0.0015194787411019206,
+              0.019032593816518784
+            ],
+            "first_info_nll": 7.307637691497803,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              " The",
+              "\n\n",
+              " A",
+              " They"
+            ]
+          },
+          "control": {
+            "nll_sum": 21.006950855255127,
+            "p_word": 7.53003789763303e-10,
+            "nll_tokens": [
+              6.583904266357422,
+              6.716126441955566,
+              7.706920146942139
+            ],
+            "first_info_nll": 6.583904266357422,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              " The",
+              " T",
+              " He",
+              " They"
+            ]
+          },
+          "recall_gain": 13.678761091199704,
+          "prompt_tokens": 70
+        },
+        "seven_far": {
+          "context": {
+            "nll_sum": 20.147298395633698,
+            "p_word": 1.7788506283182802e-09,
+            "nll_tokens": [
+              12.915573120117188,
+              0.833191454410553,
+              6.398533821105957
+            ],
+            "first_info_nll": 12.915573120117188,
+            "greedy_exact": false,
+            "next_top5": [
+              "e",
+              "ing",
+              "ant",
+              "res",
+              "her"
+            ]
+          },
+          "control": {
+            "nll_sum": 24.85677433013916,
+            "p_word": 1.6026551022352108e-11,
+            "nll_tokens": [
+              10.893757820129395,
+              4.784799575805664,
+              9.178216934204102
+            ],
+            "first_info_nll": 10.893757820129395,
+            "greedy_exact": false,
+            "next_top5": [
+              "e",
+              "ting",
+              "ing",
+              "ted",
+              "her"
+            ]
+          },
+          "recall_gain": 4.709475934505463,
+          "prompt_tokens": 70
+        }
+      },
+      "generations": [
+        {
+          "prompt": "Deep in the forest",
+          "continuation": ", a girl named Mia found a small door in a tree. She was curious and opened it. Inside, a magical world was full of colors and sounds. Mia stepped through and felt the soft grass under her feet. There were flowers that danced and birds that sang sw"
+        },
+        {
+          "prompt": "The ancient dragon",
+          "continuation": " appeared, its scales shining like jewels. \"You have come to save my land,\" it said in a deep voice. \"Only those with pure hearts may enter.\" The boy's heart raced. \"What do you want?\""
+        },
+        {
+          "prompt": "The wizard cast",
+          "continuation": " a spell, and the wizard was thrown back into the pond. The girl felt a rush of fear and regret. She had failed to help, and now it was too late. The wizard was left alone, his power now a shadow"
+        },
+        {
+          "prompt": "The robot opened",
+          "continuation": " its eyes and smiled. \"Hello! I am here to help.\"\n\nThey began to talk about the stars and the universe. Kim learned about the stars and the moon. She learned about the universe and shared her dreams. Kim wanted to be a writ"
+        },
+        {
+          "prompt": "A spaceship landed",
+          "continuation": " softly on the grass. A girl named Lily stepped out, her heart beating fast. She looked around and saw a small, round ship. It had bright colors and a shiny smile. She felt a pull towards it. As she approached, a door opened,"
+        },
+        {
+          "prompt": "Captain Zara boarded the silver starship Nova. She",
+          "continuation": " had traveled far to find new worlds. As she flew, a strange sound echoed. It was a low growl that made her heart race. \"What could it be?\" she wondered. She turned to see a small, furry creature."
+        },
+        {
+          "prompt": "Dr. Kai found a glowing blue crystal on Mars. When",
+          "continuation": " she touched it, she was whisked away to a land of candy. She met a talking candy man who told her that this candy was made of sweets. He said, \"This is the sweetest place in the universe"
+        },
+        {
+          "prompt": "The android unit Seven warned Commander Rex about",
+          "continuation": " the treasure. \"It is hidden in a dark cave,\" he said. \"But beware, for it is guarded by shadows.\" The girl felt a chill but knew she had to go. She took a deep breath and entered the cave with courage.\n\nInside"
+        },
+        {
+          "prompt": "Captain Zara piloted the starship Nova toward Mars. Suddenly, Captain",
+          "continuation": " Zara showed a map of the stars. \"We must find the Star Pearl!\" she said. The crew cheered and set sail. The journey was long, but they faced many challenges.\n\nAs they traveled",
+          "first_word": "zara",
+          "target_hits": [
+            "Zara"
+          ]
+        },
+        {
+          "prompt": "Dr. Kai hid the blue crystal inside the vault. Later, Dr.",
+          "continuation": " The Guardians saw the crystal and gasped. It was not the crystal that made them speak to it! They had found the right crystal! The Guardians thanked Dr. The Gu",
+          "first_word": "the",
+          "target_hits": [
+            "crystal"
+          ]
+        },
+        {
+          "prompt": "Commander Rex ordered unit Seven to open the airlock. Unit",
+          "continuation": "e forces and keys, they felt a strange energy. As the countdown began, they all held hands tightly as the asteroids fired their course. The ship roared to life, and they felt the power of",
+          "first_word": "e",
+          "target_hits": []
+        }
+      ]
+    },
+    "hybrid_b5_split_s0_3000": {
+      "meta": {
+        "ckpt": "hybrid_b5_split_s0_3000",
+        "design": {
+          "n_blocks": 5,
+          "n_experts": 8,
+          "state": "extended",
+          "cache_len": 64,
+          "first_read": 2,
+          "second_read": 4,
+          "token_kv": false,
+          "direct_reads": false,
+          "n_recency_heads": 2,
+          "n_content_heads": 2,
+          "use_copy_pointer": false
+        }
+      },
+      "reload_val_ce": 2.0822547316551208,
+      "probes": {
+        "zara": {
+          "context": {
+            "nll_sum": 10.345761775970459,
+            "p_word": 3.2128670130388716e-05,
+            "nll_tokens": [
+              1.4339264631271362,
+              4.493021011352539,
+              3.786144733428955,
+              0.6326695680618286
+            ],
+            "first_info_nll": 4.493021011352539,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              " S",
+              " C",
+              "s",
+              " M"
+            ]
+          },
+          "control": {
+            "nll_sum": 17.414084553718567,
+            "p_word": 2.736271398595336e-08,
+            "nll_tokens": [
+              5.118124961853027,
+              5.9938130378723145,
+              5.08455228805542,
+              1.2175942659378052
+            ],
+            "first_info_nll": 5.9938130378723145,
+            "greedy_exact": false,
+            "next_top5": [
+              "ed",
+              "s",
+              ".",
+              ",",
+              " "
+            ]
+          },
+          "recall_gain": 7.068322777748108,
+          "prompt_tokens": 32
+        },
+        "kai": {
+          "context": {
+            "nll_sum": 21.60948944091797,
+            "p_word": 4.122094834107397e-10,
+            "nll_tokens": [
+              7.439207553863525,
+              10.505366325378418,
+              3.6649155616760254
+            ],
+            "first_info_nll": 7.439207553863525,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              " It",
+              "\n\n",
+              " The",
+              " W"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.418803691864014,
+            "p_word": 1.3558955317694462e-09,
+            "nll_tokens": [
+              7.485046863555908,
+              10.772531509399414,
+              2.1612253189086914
+            ],
+            "first_info_nll": 7.485046863555908,
+            "greedy_exact": false,
+            "next_top5": [
+              " It",
+              " The",
+              "\n\n",
+              " \"",
+              " W"
+            ]
+          },
+          "recall_gain": -1.190685749053955,
+          "prompt_tokens": 29
+        },
+        "seven": {
+          "context": {
+            "nll_sum": 23.432384729385376,
+            "p_word": 6.65954586340307e-11,
+            "nll_tokens": [
+              8.923048973083496,
+              3.0627682209014893,
+              11.44656753540039
+            ],
+            "first_info_nll": 8.923048973083496,
+            "greedy_exact": false,
+            "next_top5": [
+              "ure",
+              "her",
+              "e",
+              "ion",
+              "op"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.77916955947876,
+            "p_word": 9.456301743863726e-10,
+            "nll_tokens": [
+              5.332338333129883,
+              3.6562857627868652,
+              11.790545463562012
+            ],
+            "first_info_nll": 5.332338333129883,
+            "greedy_exact": false,
+            "next_top5": [
+              "ered",
+              "led",
+              "ure",
+              " the",
+              "op"
+            ]
+          },
+          "recall_gain": -2.653215169906616,
+          "prompt_tokens": 29
+        },
+        "nova": {
+          "context": {
+            "nll_sum": 16.562560871243477,
+            "p_word": 6.411670675067137e-08,
+            "nll_tokens": [
+              5.679422378540039,
+              3.0153260231018066,
+              2.5882835388183594,
+              5.25731897354126,
+              0.022209957242012024
+            ],
+            "first_info_nll": 3.0153260231018066,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              ".",
+              "s",
+              " and",
+              "!"
+            ]
+          },
+          "control": {
+            "nll_sum": 19.361595034599304,
+            "p_word": 3.902708512007249e-09,
+            "nll_tokens": [
+              6.732346057891846,
+              3.0947177410125732,
+              3.0363755226135254,
+              5.7422943115234375,
+              0.7558614015579224
+            ],
+            "first_info_nll": 3.0947177410125732,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              ",",
+              "!",
+              " and",
+              "'"
+            ]
+          },
+          "recall_gain": 2.7990341633558273,
+          "prompt_tokens": 33
+        },
+        "crystal": {
+          "context": {
+            "nll_sum": 4.289353192616545,
+            "p_word": 0.01371379261165001,
+            "nll_tokens": [
+              4.267734527587891,
+              0.021553101018071175,
+              2.8132995794294402e-05,
+              3.7431014789035544e-05
+            ],
+            "first_info_nll": 4.267734527587891,
+            "greedy_exact": false,
+            "next_top5": [
+              "est",
+              " f",
+              " one",
+              " to",
+              " se"
+            ]
+          },
+          "control": {
+            "nll_sum": 4.97030880579041,
+            "p_word": 0.006941004281448063,
+            "nll_tokens": [
+              4.812628746032715,
+              0.157555490732193,
+              3.397406908334233e-05,
+              9.059495641849935e-05
+            ],
+            "first_info_nll": 4.812628746032715,
+            "greedy_exact": false,
+            "next_top5": [
+              " she",
+              " se",
+              "est",
+              " one",
+              " f"
+            ]
+          },
+          "recall_gain": 0.6809556131738645,
+          "prompt_tokens": 37
+        },
+        "mars": {
+          "context": {
+            "nll_sum": 5.707556813955307,
+            "p_word": 0.0033207759152220147,
+            "nll_tokens": [
+              3.7590556144714355,
+              1.7208541631698608,
+              0.22764703631401062
+            ],
+            "first_info_nll": 3.7590556144714355,
+            "greedy_exact": false,
+            "next_top5": [
+              " a",
+              " the",
+              " ",
+              " E",
+              " M"
+            ]
+          },
+          "control": {
+            "nll_sum": 10.530034065246582,
+            "p_word": 2.672171398396623e-05,
+            "nll_tokens": [
+              5.7112345695495605,
+              3.481882333755493,
+              1.3369171619415283
+            ],
+            "first_info_nll": 5.7112345695495605,
+            "greedy_exact": false,
+            "next_top5": [
+              " a",
+              " the",
+              " their",
+              " his",
+              " its"
+            ]
+          },
+          "recall_gain": 4.822477251291275,
+          "prompt_tokens": 38
+        },
+        "zara_far": {
+          "context": {
+            "nll_sum": 12.560940623283386,
+            "p_word": 3.5063300990644184e-06,
+            "nll_tokens": [
+              3.4761993885040283,
+              4.484662055969238,
+              3.9661741256713867,
+              0.6339050531387329
+            ],
+            "first_info_nll": 4.484662055969238,
+            "greedy_exact": false,
+            "next_top5": [
+              "s",
+              "d",
+              "t",
+              " ",
+              " S"
+            ]
+          },
+          "control": {
+            "nll_sum": 17.414084553718567,
+            "p_word": 2.736271398595336e-08,
+            "nll_tokens": [
+              5.118124961853027,
+              5.9938130378723145,
+              5.08455228805542,
+              1.2175942659378052
+            ],
+            "first_info_nll": 5.9938130378723145,
+            "greedy_exact": false,
+            "next_top5": [
+              "ed",
+              "s",
+              ".",
+              ",",
+              " "
+            ]
+          },
+          "recall_gain": 4.853143930435181,
+          "prompt_tokens": 73
+        },
+        "kai_far": {
+          "context": {
+            "nll_sum": 21.57805871963501,
+            "p_word": 4.2537128371583507e-10,
+            "nll_tokens": [
+              7.74730110168457,
+              9.273178100585938,
+              4.557579517364502
+            ],
+            "first_info_nll": 7.74730110168457,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              "\n\n",
+              " They",
+              " The",
+              " It"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.418803691864014,
+            "p_word": 1.3558955317694462e-09,
+            "nll_tokens": [
+              7.485046863555908,
+              10.772531509399414,
+              2.1612253189086914
+            ],
+            "first_info_nll": 7.485046863555908,
+            "greedy_exact": false,
+            "next_top5": [
+              " It",
+              " The",
+              "\n\n",
+              " \"",
+              " W"
+            ]
+          },
+          "recall_gain": -1.159255027770996,
+          "prompt_tokens": 70
+        },
+        "seven_far": {
+          "context": {
+            "nll_sum": 25.023279190063477,
+            "p_word": 1.3568377830853703e-11,
+            "nll_tokens": [
+              11.003022193908691,
+              3.3462181091308594,
+              10.674038887023926
+            ],
+            "first_info_nll": 11.003022193908691,
+            "greedy_exact": false,
+            "next_top5": [
+              "ion",
+              "ure",
+              "i",
+              "al",
+              "or"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.77916955947876,
+            "p_word": 9.456301743863726e-10,
+            "nll_tokens": [
+              5.332338333129883,
+              3.6562857627868652,
+              11.790545463562012
+            ],
+            "first_info_nll": 5.332338333129883,
+            "greedy_exact": false,
+            "next_top5": [
+              "ered",
+              "led",
+              "ure",
+              " the",
+              "op"
+            ]
+          },
+          "recall_gain": -4.244109630584717,
+          "prompt_tokens": 70
+        }
+      }
+    },
+    "hybrid_b5_split128_s0_3000": {
+      "meta": {
+        "ckpt": "hybrid_b5_split128_s0_3000",
+        "design": {
+          "n_blocks": 5,
+          "n_experts": 8,
+          "state": "extended",
+          "cache_len": 128,
+          "first_read": 2,
+          "second_read": 4,
+          "token_kv": false,
+          "direct_reads": false,
+          "n_recency_heads": 2,
+          "n_content_heads": 2,
+          "use_copy_pointer": false
+        }
+      },
+      "reload_val_ce": 2.0733793795108797,
+      "probes": {
+        "zara": {
+          "context": {
+            "nll_sum": 8.869584023952484,
+            "p_word": 0.0001406010621857249,
+            "nll_tokens": [
+              0.8385422825813293,
+              3.941929340362549,
+              3.373180866241455,
+              0.7159315347671509
+            ],
+            "first_info_nll": 3.941929340362549,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              " S",
+              "s",
+              " C",
+              " M"
+            ]
+          },
+          "control": {
+            "nll_sum": 9.787854135036469,
+            "p_word": 5.6129213847249103e-05,
+            "nll_tokens": [
+              0.6392276287078857,
+              4.455595970153809,
+              4.124682903289795,
+              0.5683476328849792
+            ],
+            "first_info_nll": 4.455595970153809,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              "s",
+              " S",
+              " C",
+              "!"
+            ]
+          },
+          "recall_gain": 0.9182701110839844,
+          "prompt_tokens": 32
+        },
+        "kai": {
+          "context": {
+            "nll_sum": 25.912431240081787,
+            "p_word": 5.576659135473416e-12,
+            "nll_tokens": [
+              7.145854473114014,
+              8.136906623840332,
+              10.629670143127441
+            ],
+            "first_info_nll": 7.145854473114014,
+            "greedy_exact": false,
+            "next_top5": [
+              " The",
+              " They",
+              " It",
+              "\n\n",
+              " "
+            ]
+          },
+          "control": {
+            "nll_sum": 21.37466287612915,
+            "p_word": 5.213169675617372e-10,
+            "nll_tokens": [
+              6.847690582275391,
+              7.261335849761963,
+              7.265636444091797
+            ],
+            "first_info_nll": 6.847690582275391,
+            "greedy_exact": false,
+            "next_top5": [
+              " The",
+              " They",
+              " It",
+              " \"",
+              " "
+            ]
+          },
+          "recall_gain": -4.537768363952637,
+          "prompt_tokens": 29
+        },
+        "seven": {
+          "context": {
+            "nll_sum": 19.88544750213623,
+            "p_word": 2.3113189481374286e-09,
+            "nll_tokens": [
+              7.882232189178467,
+              2.5761752128601074,
+              9.427040100097656
+            ],
+            "first_info_nll": 7.882232189178467,
+            "greedy_exact": false,
+            "next_top5": [
+              "or",
+              "ch",
+              "ched",
+              "c",
+              "ure"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.39741015434265,
+            "p_word": 1.3852154437607205e-09,
+            "nll_tokens": [
+              5.966113090515137,
+              2.5965754985809326,
+              11.834721565246582
+            ],
+            "first_info_nll": 5.966113090515137,
+            "greedy_exact": false,
+            "next_top5": [
+              "ion",
+              "ure",
+              "ing",
+              "led",
+              "s"
+            ]
+          },
+          "recall_gain": 0.5119626522064209,
+          "prompt_tokens": 29
+        },
+        "nova": {
+          "context": {
+            "nll_sum": 14.98497025296092,
+            "p_word": 3.10534679387519e-07,
+            "nll_tokens": [
+              5.436429023742676,
+              2.8102078437805176,
+              3.7732362747192383,
+              2.9039978981018066,
+              0.06109921261668205
+            ],
+            "first_info_nll": 2.8102078437805176,
+            "greedy_exact": false,
+            "next_top5": [
+              ",",
+              ".",
+              " and",
+              "!",
+              "s"
+            ]
+          },
+          "control": {
+            "nll_sum": 18.68739342689514,
+            "p_word": 7.658930940056637e-09,
+            "nll_tokens": [
+              6.569116592407227,
+              2.6562108993530273,
+              3.469073534011841,
+              4.291532039642334,
+              1.701460361480713
+            ],
+            "first_info_nll": 2.6562108993530273,
+            "greedy_exact": false,
+            "next_top5": [
+              ".",
+              ",",
+              "s",
+              " and",
+              " with"
+            ]
+          },
+          "recall_gain": 3.7024231739342213,
+          "prompt_tokens": 33
+        },
+        "crystal": {
+          "context": {
+            "nll_sum": 1.0831261630983136,
+            "p_word": 0.3385355523322937,
+            "nll_tokens": [
+              1.0618603229522705,
+              0.019889675080776215,
+              0.0013712774962186813,
+              4.887569048150908e-06
+            ],
+            "first_info_nll": 1.0618603229522705,
+            "greedy_exact": true,
+            "next_top5": [
+              " cr",
+              " se",
+              " light",
+              " water",
+              "."
+            ]
+          },
+          "control": {
+            "nll_sum": 5.5452155758202935,
+            "p_word": 0.0039061010522900754,
+            "nll_tokens": [
+              4.831656455993652,
+              0.7130051851272583,
+              0.0005477358354255557,
+              6.198863957251888e-06
+            ],
+            "first_info_nll": 4.831656455993652,
+            "greedy_exact": false,
+            "next_top5": [
+              " se",
+              " one",
+              " water",
+              " she",
+              "."
+            ]
+          },
+          "recall_gain": 4.46208941272198,
+          "prompt_tokens": 37
+        },
+        "mars": {
+          "context": {
+            "nll_sum": 6.180474102497101,
+            "p_word": 0.0020694464922758637,
+            "nll_tokens": [
+              4.501573085784912,
+              0.518005907535553,
+              1.1608951091766357
+            ],
+            "first_info_nll": 4.501573085784912,
+            "greedy_exact": false,
+            "next_top5": [
+              " the",
+              " a",
+              "ce",
+              " ",
+              " E"
+            ]
+          },
+          "control": {
+            "nll_sum": 7.797095060348511,
+            "p_word": 0.00041092696485210787,
+            "nll_tokens": [
+              5.619930267333984,
+              2.0458884239196777,
+              0.13127636909484863
+            ],
+            "first_info_nll": 5.619930267333984,
+            "greedy_exact": false,
+            "next_top5": [
+              "ce",
+              " the",
+              " a",
+              " ",
+              " their"
+            ]
+          },
+          "recall_gain": 1.61662095785141,
+          "prompt_tokens": 38
+        },
+        "zara_far": {
+          "context": {
+            "nll_sum": 9.734043419361115,
+            "p_word": 5.923230813822698e-05,
+            "nll_tokens": [
+              1.8277933597564697,
+              3.9263148307800293,
+              3.349947214126587,
+              0.6299880146980286
+            ],
+            "first_info_nll": 3.9263148307800293,
+            "greedy_exact": false,
+            "next_top5": [
+              "s",
+              " ",
+              "t",
+              "l",
+              " S"
+            ]
+          },
+          "control": {
+            "nll_sum": 9.787854135036469,
+            "p_word": 5.6129213847249103e-05,
+            "nll_tokens": [
+              0.6392276287078857,
+              4.455595970153809,
+              4.124682903289795,
+              0.5683476328849792
+            ],
+            "first_info_nll": 4.455595970153809,
+            "greedy_exact": false,
+            "next_top5": [
+              " ",
+              "s",
+              " S",
+              " C",
+              "!"
+            ]
+          },
+          "recall_gain": 0.053810715675354004,
+          "prompt_tokens": 73
+        },
+        "kai_far": {
+          "context": {
+            "nll_sum": 30.746281623840332,
+            "p_word": 4.43669477009926e-14,
+            "nll_tokens": [
+              9.109436988830566,
+              8.30423641204834,
+              13.332608222961426
+            ],
+            "first_info_nll": 9.109436988830566,
+            "greedy_exact": false,
+            "next_top5": [
+              "\n\n",
+              " The",
+              ".",
+              " They",
+              " It"
+            ]
+          },
+          "control": {
+            "nll_sum": 21.37466287612915,
+            "p_word": 5.213169675617372e-10,
+            "nll_tokens": [
+              6.847690582275391,
+              7.261335849761963,
+              7.265636444091797
+            ],
+            "first_info_nll": 6.847690582275391,
+            "greedy_exact": false,
+            "next_top5": [
+              " The",
+              " They",
+              " It",
+              " \"",
+              " "
+            ]
+          },
+          "recall_gain": -9.371618747711182,
+          "prompt_tokens": 70
+        },
+        "seven_far": {
+          "context": {
+            "nll_sum": 22.132503509521484,
+            "p_word": 2.4432947123291936e-10,
+            "nll_tokens": [
+              10.909712791442871,
+              4.029580593109131,
+              7.193210124969482
+            ],
+            "first_info_nll": 10.909712791442871,
+            "greedy_exact": false,
+            "next_top5": [
+              "ched",
+              "ching",
+              "ch",
+              "ure",
+              "ing"
+            ]
+          },
+          "control": {
+            "nll_sum": 20.39741015434265,
+            "p_word": 1.3852154437607205e-09,
+            "nll_tokens": [
+              5.966113090515137,
+              2.5965754985809326,
+              11.834721565246582
+            ],
+            "first_info_nll": 5.966113090515137,
+            "greedy_exact": false,
+            "next_top5": [
+              "ion",
+              "ure",
+              "ing",
+              "led",
+              "s"
+            ]
+          },
+          "recall_gain": -1.735093355178833,
+          "prompt_tokens": 70
+        }
+      }
+    }
+  }
+}

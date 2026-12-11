@@ -76,11 +76,14 @@ use crate::asm_impl_model::{
 };
 use crate::asm_impl_state::{
     PagedHeadStorage, S_INPUT_ADDR, S_RNG_ADDR, S_SAMPLED_ADDR, S_STACK_TOP, ShellWram,
-    StateWramLayout, WeightLowering, assemble_state_rom, emit_sram_init, emit_state_forward_body,
-    emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
+    StateWramLayout, WeightLowering, assemble_state_rom, emit_ring_reset, emit_sram_init,
+    emit_state_forward_body, emit_state_routines_and_tables, emit_zero16, plan_state_rom_with,
     plan_state_rom_with_extra_lengths, plan_state_rom_with_paged_head_storage, set_bank,
 };
 use crate::state_model_ref::IntStateLoweredModel;
+
+#[path = "asm_impl_shell_oracle.rs"]
+pub mod oracle;
 
 // ---------------------------------------------------------------------------
 // WRAM map (shell-owned block; disjoint from every stateful-ROM buffer)
@@ -615,215 +618,6 @@ fn emit_ui_frame(asm: &mut ModelAsm, sh: &ShellWram) {
     asm.i(Instr::Ret { cond: None });
 }
 
-/// ASCII-keyboard twin of `ui_frame` for the subword shell. Cell navigation is
-/// unchanged, but the typed/echoed byte comes from [`SUBWORD_KEY_BYTES`].
-fn emit_subword_ui_frame(asm: &mut ModelAsm, sh: &ShellWram) {
-    use gbf_asm::isa::IncDec8Target;
-    let prompt_bg = BG_MAP_BASE + u16::from(PROMPT_ROW) * BG_MAP_STRIDE;
-    asm.label("ui_frame");
-    asm.call("ui_wait_vbl");
-    asm.call("ui_joypad");
-    a_from(asm, sh.joy_prev);
-    asm.i(Instr::Cpl);
-    ld_rr(asm, Reg8::B, Reg8::A);
-    a_from(asm, sh.joy_cur);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Reg(Reg8::B),
-    });
-    ld_rr(asm, Reg8::D, Reg8::A);
-
-    // Right.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x80),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_r");
-    a_from(asm, sh.kbcur);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(KB_CELLS - 1),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_r");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_rr(asm, Reg8::C, Reg8::A);
-    asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::C),
-    });
-    asm.call("ui_kb_move");
-    asm.label("suf_no_r");
-
-    // Left.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x40),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_l");
-    a_from(asm, sh.kbcur);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_l");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_rr(asm, Reg8::C, Reg8::A);
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::C),
-    });
-    asm.call("ui_kb_move");
-    asm.label("suf_no_l");
-
-    // Up.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x10),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_u");
-    a_from(asm, sh.kbcur);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(KB_COLS),
-    });
-    asm.jr(Some(Cond::C), "suf_no_u");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    asm.i(Instr::SubA {
-        src: AluSrc8::Imm(KB_COLS),
-    });
-    ld_rr(asm, Reg8::C, Reg8::A);
-    asm.call("ui_kb_move");
-    asm.label("suf_no_u");
-
-    // Down.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x20),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_d");
-    a_from(asm, sh.kbcur);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(KB_CELLS - KB_COLS),
-    });
-    asm.jr(Some(Cond::NC), "suf_no_d");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    asm.i(Instr::AddA {
-        src: AluSrc8::Imm(KB_COLS),
-    });
-    ld_rr(asm, Reg8::C, Reg8::A);
-    asm.call("ui_kb_move");
-    asm.label("suf_no_d");
-
-    // A: append selected ASCII byte and echo tile==byte.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x01),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_a");
-    a_from(asm, sh.plen);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(SUBWORD_SHELL_PROMPT_CAP),
-    });
-    asm.jr(Some(Cond::NC), "suf_no_a");
-    ld_rr(asm, Reg8::C, Reg8::A);
-    a_from(asm, sh.kbcur);
-    asm.call("sui_key_byte");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_r_imm(asm, Reg8::H, (sh.prompt >> 8) as u8);
-    ld_rr(asm, Reg8::L, Reg8::C);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::E });
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.i(Instr::AddA {
-        src: AluSrc8::Imm((prompt_bg & 0xFF) as u8),
-    });
-    ld_rr(asm, Reg8::L, Reg8::A);
-    ld_r_imm(asm, Reg8::H, (prompt_bg >> 8) as u8);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::E });
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::A),
-    });
-    a_to(asm, sh.plen);
-    asm.label("suf_no_a");
-
-    // B: backspace one typed byte.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x02),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_b");
-    a_from(asm, sh.plen);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_b");
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::A),
-    });
-    a_to(asm, sh.plen);
-    asm.i(Instr::AddA {
-        src: AluSrc8::Imm((prompt_bg & 0xFF) as u8),
-    });
-    ld_rr(asm, Reg8::L, Reg8::A);
-    ld_r_imm(asm, Reg8::H, (prompt_bg >> 8) as u8);
-    asm.i(Instr::Ld8HlFromImm {
-        imm: SUBWORD_SPACE_BYTE,
-    });
-    asm.label("suf_no_b");
-
-    // START: submit; bank-0 ignores an empty byte prompt.
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AndA {
-        src: AluSrc8::Imm(0x08),
-    });
-    asm.jr(Some(Cond::Z), "suf_no_s");
-    ld_r_imm(asm, Reg8::A, 1);
-    a_to(asm, sh.submit);
-    asm.label("suf_no_s");
-    asm.i(Instr::Ret { cond: None });
-}
-
-fn emit_subword_ui_key_helpers(asm: &mut ModelAsm, sh: &ShellWram) {
-    use gbf_asm::isa::Reg16Stack;
-    // A=cell -> A=ASCII byte; preserve BC/DE for movement callers.
-    asm.label("sui_key_byte");
-    asm.i(Instr::Push {
-        src: Reg16Stack::DE,
-    });
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_r_imm(asm, Reg8::D, 0);
-    asm.ld16_label(Reg16Data::HL, "subword_key_bytes", 0);
-    asm.i(Instr::AddHl { src: Reg16Data::DE });
-    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
-    asm.i(Instr::Pop {
-        dst: Reg16Stack::DE,
-    });
-    asm.i(Instr::Ret { cond: None });
-
-    // E=old cell, C=new cell.
-    asm.label("ui_kb_move");
-    asm.i(Instr::Push {
-        src: Reg16Stack::DE,
-    });
-    ld_rr(asm, Reg8::A, Reg8::C);
-    a_to(asm, sh.kbcur);
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.call("sui_key_byte");
-    ld_rr(asm, Reg8::D, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.call("ui_kb_addr");
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.call("sui_key_byte");
-    ld_rr(asm, Reg8::D, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.call("ui_kb_addr");
-    ld_rr(asm, Reg8::A, Reg8::D);
-    asm.i(Instr::AddA {
-        src: AluSrc8::Imm(SHELL_INVERT_TILE_OFFSET),
-    });
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-    asm.i(Instr::Pop {
-        dst: Reg16Stack::DE,
-    });
-    asm.i(Instr::Ret { cond: None });
-}
-
 /// `ui_warm_mark`: highlight (invert) prompt char [`sh.widx`] on the
 /// prompt row — the warmup progress affordance.
 fn emit_ui_warm_mark(asm: &mut ModelAsm, sh: &ShellWram) {
@@ -1156,221 +950,6 @@ fn emit_ui_init(asm: &mut ModelAsm, sh: &ShellWram) {
     // LCD on
     ld_r_imm(asm, Reg8::A, LCDC_ON);
     ldh_a_to(asm, IO_LCDC);
-    asm.i(Instr::Ret { cond: None });
-}
-
-fn emit_subword_ui_init(asm: &mut ModelAsm, sh: &ShellWram) {
-    use gbf_asm::isa::{IncDec8Target, Reg16Addr};
-    let status_bg = BG_MAP_BASE + u16::from(STATUS_ROW) * BG_MAP_STRIDE;
-    asm.label("ui_init");
-    asm.call("ui_wait_vbl");
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    ldh_a_to(asm, IO_LCDC);
-    ldh_a_to(asm, IO_SCY);
-    ldh_a_to(asm, IO_SCX);
-    ld_r_imm(asm, Reg8::A, BGP_STANDARD);
-    ldh_a_to(asm, IO_BGP);
-
-    asm.ld16_label(Reg16Data::HL, "subword_font", 0);
-    ld16(asm, Reg16Data::DE, 0x8000);
-    ld16(asm, Reg16Data::BC, SUBWORD_FONT_BYTES as u16);
-    asm.label("sui_fc1");
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
-    asm.i(Instr::Dec16 { dst: Reg16Data::BC });
-    ld_rr(asm, Reg8::A, Reg8::B);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::C),
-    });
-    asm.jr(Some(Cond::NZ), "sui_fc1");
-
-    asm.ld16_label(Reg16Data::HL, "subword_font", 0);
-    ld16(asm, Reg16Data::DE, 0x8800);
-    ld16(asm, Reg16Data::BC, SUBWORD_FONT_BYTES as u16);
-    asm.label("sui_fc2");
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    asm.i(Instr::Cpl);
-    asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
-    asm.i(Instr::Dec16 { dst: Reg16Data::BC });
-    ld_rr(asm, Reg8::A, Reg8::B);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::C),
-    });
-    asm.jr(Some(Cond::NZ), "sui_fc2");
-
-    ld16(asm, Reg16Data::HL, BG_MAP_BASE);
-    ld16(asm, Reg16Data::BC, 1024);
-    asm.label("sui_clear");
-    ld_r_imm(asm, Reg8::A, SUBWORD_SPACE_BYTE);
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    asm.i(Instr::Dec16 { dst: Reg16Data::BC });
-    ld_rr(asm, Reg8::A, Reg8::B);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::C),
-    });
-    asm.jr(Some(Cond::NZ), "sui_clear");
-
-    ld_r_imm(asm, Reg8::C, 0);
-    asm.label("sui_keyboard");
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.call("sui_key_byte");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.call("ui_kb_addr");
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::E });
-    asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::C),
-    });
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(KB_CELLS),
-    });
-    asm.jr(Some(Cond::NZ), "sui_keyboard");
-
-    asm.ld16_label(Reg16Data::HL, "subword_status", 0);
-    ld16(asm, Reg16Data::DE, status_bg);
-    ld_r_imm(asm, Reg8::B, SUBWORD_STATUS_BYTES.len() as u8);
-    asm.label("sui_status");
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::B),
-    });
-    asm.jr(Some(Cond::NZ), "sui_status");
-
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    a_to(asm, sh.kbcur);
-    asm.call("sui_key_byte");
-    ld_rr(asm, Reg8::E, Reg8::A);
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    asm.call("ui_kb_addr");
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.i(Instr::AddA {
-        src: AluSrc8::Imm(SHELL_INVERT_TILE_OFFSET),
-    });
-    asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-    ld_r_imm(asm, Reg8::A, LCDC_ON);
-    ldh_a_to(asm, IO_LCDC);
-    asm.i(Instr::Ret { cond: None });
-}
-
-fn emit_subword_ui_gen_begin(asm: &mut ModelAsm, sh: &ShellWram) {
-    use gbf_asm::isa::{IncDec8Target, Reg16Addr};
-    let msg_bg = BG_MAP_BASE + u16::from(MSG_ROW) * BG_MAP_STRIDE;
-    asm.label("ui_gen_begin");
-    asm.call("ui_wait_vbl");
-    asm.ld16_label(Reg16Data::HL, "subword_message", 0);
-    ld16(asm, Reg16Data::DE, msg_bg);
-    ld_r_imm(asm, Reg8::B, SUBWORD_MESSAGE_BYTES.len() as u8);
-    asm.label("sugb_msg");
-    asm.i(Instr::LdAFromReg16Addr {
-        src: Reg16Addr::Hli,
-    });
-    asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::B),
-    });
-    asm.jr(Some(Cond::NZ), "sugb_msg");
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    a_to(asm, sh.ui_row);
-    asm.label("sugb_row");
-    asm.call("ui_wait_vbl");
-    a_from(asm, sh.ui_row);
-    for _ in 0..5 {
-        asm.i(Instr::AddA {
-            src: AluSrc8::Reg(Reg8::A),
-        });
-    }
-    ld_rr(asm, Reg8::L, Reg8::A);
-    ld_r_imm(asm, Reg8::A, (BG_MAP_BASE >> 8) as u8);
-    asm.i(Instr::AdcA {
-        src: AluSrc8::Imm(0),
-    });
-    ld_rr(asm, Reg8::H, Reg8::A);
-    ld_r_imm(asm, Reg8::B, TRANSCRIPT_COLS);
-    ld_r_imm(asm, Reg8::A, SUBWORD_SPACE_BYTE);
-    asm.label("sugb_fill");
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::B),
-    });
-    asm.jr(Some(Cond::NZ), "sugb_fill");
-    a_from(asm, sh.ui_row);
-    asm.i(Instr::Inc8 {
-        dst: IncDec8Target::Reg(Reg8::A),
-    });
-    a_to(asm, sh.ui_row);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(TRANSCRIPT_ROWS),
-    });
-    asm.jp(Some(Cond::NZ), "sugb_row");
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    a_to(asm, sh.tcur);
-    a_to(asm, sh.tfull);
-    asm.call("ui_wait_vbl");
-    ld16(asm, Reg16Data::HL, BG_MAP_BASE);
-    asm.i(Instr::Ld8HlFromImm {
-        imm: SUBWORD_CURSOR_TILE,
-    });
-    asm.i(Instr::Ret { cond: None });
-}
-
-fn emit_subword_ui_gen_end(asm: &mut ModelAsm, sh: &ShellWram, tw: SubwordTokenizerWram) {
-    use gbf_asm::isa::{IncDec8Target, Reg16Addr};
-    let msg_bg = BG_MAP_BASE + u16::from(MSG_ROW) * BG_MAP_STRIDE;
-    let prompt_bg = BG_MAP_BASE + u16::from(PROMPT_ROW) * BG_MAP_STRIDE;
-    asm.label("ui_gen_end");
-    asm.call("ui_wait_vbl");
-    ld16(asm, Reg16Data::HL, msg_bg);
-    ld_r_imm(asm, Reg8::B, SUBWORD_MESSAGE_BYTES.len() as u8);
-    ld_r_imm(asm, Reg8::A, SUBWORD_SPACE_BYTE);
-    asm.label("suge_msg");
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::B),
-    });
-    asm.jr(Some(Cond::NZ), "suge_msg");
-    ld16(asm, Reg16Data::HL, prompt_bg);
-    ld_r_imm(asm, Reg8::B, SUBWORD_SHELL_PROMPT_CAP);
-    asm.label("suge_prompt");
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    asm.i(Instr::Dec8 {
-        dst: IncDec8Target::Reg(Reg8::B),
-    });
-    asm.jr(Some(Cond::NZ), "suge_prompt");
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    a_to(asm, sh.plen);
-    a_to(asm, tw.token_len);
     asm.i(Instr::Ret { cond: None });
 }
 
@@ -1939,6 +1518,20 @@ pub struct SubwordShellRom {
     pub ui_bank_bytes: usize,
     pub tokenizer_bank_bytes: usize,
     pub table_bytes: usize,
+    /// 32-lane tied-head tiles (`SramFull`) and how many of them are
+    /// code-generated (`0` / `0` for streamed heads).
+    pub head_tiles: usize,
+    pub generated_head_tiles: usize,
+    /// Dedicated Hopfield ROMX bank (`Some` iff the model carries a Hopfield
+    /// memory).
+    pub hopfield_bank: Option<u16>,
+    /// Every bank-0 driver label (name -> address), for profilers, recorders
+    /// and debugger symbol files.
+    pub driver_labels: std::collections::BTreeMap<String, u16>,
+    /// Every Pocket Oracle UI-bank label (addresses inside `$4000..$7FFF`).
+    pub ui_bank_labels: std::collections::BTreeMap<String, u16>,
+    /// Pocket Oracle WRAM map (story engine, phase, telemetry).
+    pub oracle_wram: oracle::OracleWram,
 }
 
 /// Interactive tokenizer overlay inside the shell's private 256-byte page.
@@ -1958,7 +1551,6 @@ struct SubwordTokenizerWram {
     pair_right: u16,
     marker: u16,
     token_base: u16,
-    render_byte: u16,
     row_buf: u16,
 }
 
@@ -1976,7 +1568,6 @@ impl SubwordTokenizerWram {
             pair_right: sh.prompt + 0x36,
             marker: sh.prompt + 0x38,
             token_base: sh.prompt + 0x40,
-            render_byte: sh.prompt + 0x39,
             row_buf: sh.prompt + 0xC0,
         }
     }
@@ -2825,55 +2416,6 @@ struct DemoUiEntries {
     render_bytes: u16,
 }
 
-struct SubwordShellUiEntries {
-    init: u16,
-    frame: u16,
-    gen_begin: u16,
-    gen_end: u16,
-    render_bytes: u16,
-}
-
-fn build_subword_shell_ui_bank(
-    font_tiles: &[u8],
-    sh: ShellWram,
-    tw: SubwordTokenizerWram,
-) -> Result<(Vec<u8>, SubwordShellUiEntries), ModelRomError> {
-    debug_assert_eq!(font_tiles.len(), SUBWORD_FONT_BYTES);
-    let mut asm = ModelAsm::new(CHUNK_ENTRY);
-    emit_subword_ui_init(&mut asm, &sh);
-    emit_subword_ui_frame(&mut asm, &sh);
-    emit_subword_ui_gen_begin(&mut asm, &sh);
-    emit_subword_ui_gen_end(&mut asm, &sh, tw);
-    emit_ui_render_bytes(&mut asm, &sh, tw.render_byte);
-    emit_ui_wait_vbl(&mut asm);
-    emit_ui_joypad(&mut asm, &sh);
-    emit_ui_kb_addr(&mut asm);
-    emit_ui_cell_addr(&mut asm);
-    emit_subword_ui_key_helpers(&mut asm, &sh);
-    asm.label("subword_font");
-    asm.bytes(font_tiles.to_vec());
-    asm.label("subword_key_bytes");
-    asm.bytes(SUBWORD_KEY_BYTES.to_vec());
-    asm.label("subword_status");
-    asm.bytes(SUBWORD_STATUS_BYTES.to_vec());
-    asm.label("subword_message");
-    asm.bytes(SUBWORD_MESSAGE_BYTES.to_vec());
-    let (bytes, labels) = asm.finish()?;
-    if bytes.len() > BANK_BYTES {
-        return Err(ModelRomError::UiBankOverflow { bytes: bytes.len() });
-    }
-    Ok((
-        bytes,
-        SubwordShellUiEntries {
-            init: labels["ui_init"],
-            frame: labels["ui_frame"],
-            gen_begin: labels["ui_gen_begin"],
-            gen_end: labels["ui_gen_end"],
-            render_bytes: labels["ui_render_bytes"],
-        },
-    ))
-}
-
 /// Automatic storage policy for the generic subword demo. This deliberately
 /// recognizes only the production dense d192/V1024 no-dump layout; callers of
 /// every older builder and all MoE demos retain streamed WRAM semantics.
@@ -2976,7 +2518,8 @@ pub fn build_state_subword_shell_rom_with_seed(
 /// Admits:
 /// - Any dense `LogitPaging::Paged` topology (existing behavior; `V3` lowering).
 /// - Production MoE `LogitPaging::Paged` topologies (`d_model == 192`,
-///   `d_ff in {384, 512}`, `state_slots == 192`, `6 <= n_blocks <= 8`,
+///   `d_ff in {384, 512}`, `state_slots == 192`, `4 <= n_blocks <= 8`
+///   (the 5-block champion included),
 ///   `2 <= n_experts <= 28`, `vocab in {1024, 2048}`), which automatically
 ///   select `WeightLowering::TmacPacked + PagedHeadStorage::SramFull` (bank
 ///   budget `<= 512` is enforced by the ROM planner).
@@ -2991,7 +2534,7 @@ pub fn is_supported_interactive_subword_topology(t: crate::state_model_ref::Stat
     t.d_model == 192
         && matches!(t.d_ff, 384 | 512)
         && t.state_slots == 192
-        && (6..=8).contains(&t.n_blocks)
+        && (4..=8).contains(&t.n_blocks)
         && (2..=28).contains(&t.n_experts)
         && matches!(t.vocab, 1024 | 2048)
 }
@@ -3030,7 +2573,7 @@ fn build_state_subword_shell_rom_impl(
         return Err(ModelRomError::UnsupportedTopology {
             detail: format!(
                 "interactive subword shell requires a dense Paged model or production MoE Paged model \
-                 (d192/ff in {{384, 512}}/slots192/6..=8blk, 2<=E<=28, V in {{1024, 2048}}); got d_model={} d_ff={} \
+                 (d192/ff in {{384, 512}}/slots192/4..=8blk, 2<=E<=28, V in {{1024, 2048}}); got d_model={} d_ff={} \
                  slots={} blocks={} experts={} vocab={} paging={:?}",
                 t.d_model, t.d_ff, t.state_slots, t.n_blocks, t.n_experts, t.vocab, t.logit_paging
             ),
@@ -3048,7 +2591,8 @@ fn build_state_subword_shell_rom_impl(
         });
     }
     let id_bytes_banks = build_id_bytes_banks(id_bytes, geom);
-    let layout = StateWramLayout::plan(t, model.down_width, true)?;
+    // Includes the Hopfield ring/retrieval scratch when the model carries one.
+    let layout = StateWramLayout::plan_for_model(model, true)?;
     let sh = layout
         .shell
         .expect("interactive shell layout has shell page");
@@ -3069,7 +2613,19 @@ fn build_state_subword_shell_rom_impl(
     // UI + tokenizer + id_bytes banks follow the model tables. Build UI and
     // tokenizer banks first so their exact lengths are visible to the
     // generated-head tail packer (neither depends on bank numbering).
-    let (ui_bytes, ui) = build_subword_shell_ui_bank(font_tiles, sh, tw)?;
+    let oracle_cfg = oracle::OracleConfig {
+        n_gen_tokens,
+        mem_src: layout.hopfield.map(|hw| hw.valid_len),
+        k_pre_seed: 64,
+        k_full_seed: 136,
+    };
+    let (ui_bytes, ui) = oracle::build_oracle_ui_bank(
+        font_tiles,
+        &SUBWORD_KEY_BYTES,
+        &sh,
+        tw.token_len,
+        oracle_cfg,
+    )?;
     let ui_bank_bytes = ui_bytes.len();
     let (tokenizer_bytes, tokenizer_entry) = build_subword_tokenizer_bank(sh, tw, merges)?;
     let tokenizer_bank_bytes = tokenizer_bytes.len();
@@ -3092,6 +2648,7 @@ fn build_state_subword_shell_rom_impl(
     let call_abs = |asm: &mut ModelAsm, addr: u16| asm.i(Instr::Call { cond: None, addr });
 
     let mut asm = ModelAsm::new(ENTRY_POINT);
+    asm.ui_poll = true;
     asm.i(Instr::Di);
     ld16(&mut asm, Reg16Data::SP, S_STACK_TOP);
     emit_sram_init(&mut asm, plan.uses_sram());
@@ -3115,6 +2672,8 @@ fn build_state_subword_shell_rom_impl(
     a_to(&mut asm, S_RNG_ADDR);
     ld_r_imm(&mut asm, Reg8::A, (rng_seed >> 8) as u8);
     a_to(&mut asm, S_RNG_ADDR + 1);
+    // Cold-boot ring metadata (Hopfield only; emits nothing otherwise).
+    emit_ring_reset(&mut asm, &plan.layout);
     map_ui(&mut asm);
     call_abs(&mut asm, ui.init);
 
@@ -3150,6 +2709,8 @@ fn build_state_subword_shell_rom_impl(
         plan.layout.state,
         (4 * plan.layout.topology.state_slots) as u16,
     );
+    // A new prompt also empties the Hopfield KV ring (Hopfield only).
+    emit_ring_reset(&mut asm, &plan.layout);
 
     // Warm recurrent state with every exact u16 BPE id, no RNG draws.
     asm.i(Instr::XorA {
@@ -3189,10 +2750,20 @@ fn build_state_subword_shell_rom_impl(
         src: AluSrc8::Reg(Reg8::B),
     });
     asm.jr(Some(Cond::Z), "ss_warm_last");
-    asm.call("advance_state");
-    asm.jr(None, "subword_warm_boundary");
+    if plan.hopfield.is_some() {
+        // Hopfield: the intermediate id must still reach its KV insertion
+        // (state stage + blocks 0..=write_after_block + K/V + insert), but
+        // skips both reads, the later blocks, the head and the sampler.
+        asm.call("hop_prefill_token");
+    } else {
+        asm.call("advance_state");
+    }
+    asm.jr(None, "ss_warm_ui");
     asm.label("ss_warm_last");
     asm.call("subword_forward_pass");
+    asm.label("ss_warm_ui");
+    map_ui(&mut asm);
+    call_abs(&mut asm, ui.warm);
     asm.label("subword_warm_boundary");
     a_from(&mut asm, sh.widx);
     asm.i(Instr::Inc8 {
@@ -3277,7 +2848,7 @@ fn build_state_subword_shell_rom_impl(
     asm.jr(Some(Cond::NZ), "ss_row_copy");
     ld16(&mut asm, Reg16Data::HL, tw.row_buf);
     map_ui(&mut asm);
-    call_abs(&mut asm, ui.render_bytes);
+    call_abs(&mut asm, ui.token);
     asm.label("subword_token_boundary");
     a_from(&mut asm, sh.gcount);
     asm.i(Instr::Inc8 {
@@ -3305,6 +2876,14 @@ fn build_state_subword_shell_rom_impl(
     asm.label("subword_forward_pass");
     emit_state_forward_body(&mut asm, &plan);
     asm.i(Instr::Ret { cond: None });
+    oracle::emit_oracle_tick(
+        &mut asm,
+        &sh,
+        &oracle::OracleWram::at(&sh),
+        oracle_cfg,
+        sh.tfull,
+        tw.token_len,
+    );
     emit_state_routines_and_tables(&mut asm, model, &plan, Some(sampler));
 
     let (driver, labels) = asm.finish()?;
@@ -3320,6 +2899,10 @@ fn build_state_subword_shell_rom_impl(
     extra_payloads.extend(id_bytes_banks);
     let (rom, rom_size, table_bytes) =
         assemble_state_rom("GBFSUBSHELL", driver, &plan, model, &extra_payloads)?;
+    let (head_tiles, generated_head_tiles) = plan
+        .tmac_head
+        .map_or((0, 0), |tmac| (tmac.n_tiles, tmac.gen_tiles));
+    let hopfield_bank = plan.hopfield_bank();
 
     Ok(SubwordShellRom {
         rom,
@@ -3345,6 +2928,12 @@ fn build_state_subword_shell_rom_impl(
         ui_bank_bytes,
         tokenizer_bank_bytes,
         table_bytes,
+        head_tiles,
+        generated_head_tiles,
+        hopfield_bank,
+        driver_labels: labels,
+        ui_bank_labels: ui.labels.clone(),
+        oracle_wram: oracle::OracleWram::at(&sh),
     })
 }
 
@@ -4115,6 +3704,70 @@ mod tests {
             assert!(*id < 76, "id {id} outside charset_v1");
             assert_ne!(*id, SHELL_NEWLINE_ID);
         }
+    }
+
+    #[test]
+    fn typed_subword_shell_builds_champion_e27x5_hopfield_with_all_generated_head_tiles() {
+        use crate::state_model_ref::{
+            HopfieldGeometry, StateTopology, synthetic_hopfield_checkpoint,
+            synthetic_ternary_norm_moe_state_checkpoint,
+        };
+        let topo = StateTopology {
+            n_experts: 27,
+            n_blocks: 5,
+            ..StateTopology::D192_MOE
+        };
+        for blocks in 4..=8 {
+            assert!(is_supported_interactive_subword_topology(StateTopology {
+                n_blocks: blocks,
+                ..topo
+            }));
+        }
+        assert!(!is_supported_interactive_subword_topology(StateTopology {
+            n_blocks: 3,
+            ..topo
+        }));
+        let ck = synthetic_ternary_norm_moe_state_checkpoint(topo, 0xC4A3)
+            .with_hopfield(synthetic_hopfield_checkpoint(
+                topo.d_model,
+                HopfieldGeometry::CHAMPION,
+                2,
+                &[2, 4],
+                0xC4A3,
+            ))
+            .expect("hopfield attaches");
+        let lowered = IntStateLoweredModel::lower(&ck).expect("champion lowers");
+        let cfg = crate::decode::SamplerConfig::new(8, 2253).expect("sampler");
+        let (id_bytes, merges) = synthetic_subword_tables();
+        let font = vec![0u8; SUBWORD_FONT_BYTES];
+        let rom = build_state_subword_shell_rom(&lowered, &cfg, 2, &font, &id_bytes, &merges)
+            .expect("champion E27x5 + Hopfield interactive shell builds");
+        assert_eq!(rom.weight_lowering, WeightLowering::TmacPacked);
+        assert_eq!(rom.paged_head_storage, PagedHeadStorage::SramFull);
+        assert!(rom.bank_count <= 512, "banks={}", rom.bank_count);
+        assert_eq!((rom.head_tiles, rom.generated_head_tiles), (6, 6));
+        assert_eq!(rom.rom.len(), 8 << 20, "8 MiB image");
+        // MBC5+RAM with 32 KiB SRAM: ring in RAM banks 1..2.
+        assert_eq!(
+            (rom.rom[0x0147], rom.rom[0x0148], rom.rom[0x0149]),
+            (0x1A, 0x08, 0x03)
+        );
+        assert!(rom.hopfield_bank.is_some());
+        // ROM0 driver stays below the quarter-square tables at $3800.
+        assert!(usize::from(ENTRY_POINT) + rom.driver_bytes <= 0x3800);
+        // Hopfield scratch sits inside WRAM, below the stack arena.
+        let hw = rom.layout.hopfield.expect("hopfield WRAM");
+        assert_eq!(hw.zbuf & 0xFF, 0, "page-aligned score buffer");
+        assert!(hw.end <= 0xDF00 && hw.zbuf + 0x100 <= 0xDF00);
+        assert!(hw.zbuf >= 0xC000 && hw.ring_head >= 0xC000);
+        // Without Hopfield the same topology keeps the 8 KiB SRAM header.
+        let plain =
+            IntStateLoweredModel::lower(&synthetic_ternary_norm_moe_state_checkpoint(topo, 0xC4A3))
+                .expect("plain lowers");
+        let rom_plain = build_state_subword_shell_rom(&plain, &cfg, 2, &font, &id_bytes, &merges)
+            .expect("plain E27x5 shell builds");
+        assert_eq!(rom_plain.rom[0x0149], 0x02);
+        assert!(rom_plain.hopfield_bank.is_none() && rom_plain.layout.hopfield.is_none());
     }
 
     #[test]

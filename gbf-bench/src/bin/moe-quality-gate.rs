@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use gbf_bench::stateful::load_state_checkpoint;
 use gbf_data::bpe::BpeModel;
 use gbf_kernel::decode::{SamplerConfig, XorShift16, sample_topk_from_candidates_trace};
-use gbf_kernel::state_model_ref::{IntStateLoweredModel, StateForwardStats, f32_state_forward_at};
+use gbf_kernel::state_model_ref::{
+    IntStateLoweredModel, StateForwardStats, f32_state_forward_hopfield_at,
+};
 
 const DEFAULT_POSITIONS: usize = 1_024;
 const MAX_INT_BPB_GAP: f64 = 0.03;
@@ -107,9 +109,10 @@ fn fixed_sample(lowered: &IntStateLoweredModel, bpe: &BpeModel) -> (Vec<u16>, St
     let prompt_ids = bpe.encode(SAMPLE_PROMPT);
     assert!(!prompt_ids.is_empty(), "sample prompt must encode nonempty");
     let mut state = lowered.zero_state();
+    let mut ring = lowered.new_hopfield_state();
     let mut trace = None;
     for id in prompt_ids {
-        trace = Some(lowered.forward_at(usize::from(id), &mut state));
+        trace = Some(lowered.step(usize::from(id), &mut state, ring.as_mut()));
     }
     let mut trace = trace.expect("sample prompt is nonempty");
     let sampler = SamplerConfig::from_temperature(
@@ -130,7 +133,7 @@ fn fixed_sample(lowered: &IntStateLoweredModel, bpe: &BpeModel) -> (Vec<u16>, St
         let picked =
             sample_topk_from_candidates_trace(&candidates, sampler.scale_q16(), &mut rng).picked;
         ids.push(picked as u16);
-        trace = lowered.forward_at(picked, &mut state);
+        trace = lowered.step(picked, &mut state, ring.as_mut());
     }
     let text = bpe.decode(&ids);
     (ids, text)
@@ -187,19 +190,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let logit_step = lowered.logit_dequant_step();
     let mut f32_state = vec![0.0f32; lowered.topology.state_slots];
+    let mut f32_ring = lowered.new_hopfield_state();
     let mut state = lowered.zero_state();
+    let mut int_ring = lowered.new_hopfield_state();
     let mut f32_bits = 0.0f64;
     let mut int_bits = 0.0f64;
     let mut target_bytes = 0usize;
     let mut argmax_agree = 0usize;
     let mut stats = StateForwardStats::new();
     for position in 0..positions {
-        let f_logits: Vec<f64> =
-            f32_state_forward_at(&bundle.checkpoint, ids[position], &mut f32_state)
-                .iter()
-                .map(|&value| f64::from(value))
-                .collect();
-        let trace = lowered.forward_at(ids[position], &mut state);
+        let f_logits: Vec<f64> = f32_state_forward_hopfield_at(
+            &bundle.checkpoint,
+            ids[position],
+            &mut f32_state,
+            f32_ring.as_mut(),
+        )
+        .iter()
+        .map(|&value| f64::from(value))
+        .collect();
+        let trace = lowered.step(ids[position], &mut state, int_ring.as_mut());
         stats.merge(&trace.stats);
         let i_logits: Vec<f64> = trace
             .logit_pages
