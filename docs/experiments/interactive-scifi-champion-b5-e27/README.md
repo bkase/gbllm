@@ -8,6 +8,36 @@ Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block
 
 ![Game Boy DMG framebuffer at THE END after JOYP prompt entry "Deep in the forest" and 24-token generation](framebuffer.png)
 
+## Faster T-MAC build
+
+The original timing, hash, and media below describe commit `09d0860`.
+The optimized build uses commit `eba506b`.
+Rebuilding the same checkpoint with reverse LUT writes, paired packed-weight
+loads, and shorter generated head rows gives **9.340 s/token** across the five
+prompts below, down from **9.847 s/token** (23 steady tokens per prompt at
+1,048,576 M-cycles/s). All 120 sampled IDs and the displayed story pages
+matched the host reference. The model, memory length, and sampler are unchanged.
+
+| Prompt | Optimized steady mean (DMG seconds/token) |
+|---|---:|
+| Deep in the forest | 9.349 |
+| The ancient dragon | 9.338 |
+| The wizard cast | 9.342 |
+| The robot opened | 9.314 |
+| A spaceship landed | 9.356 |
+
+The JOYP-only acceptance script reproduced all 24 original token IDs for
+“Deep in the forest” and returned to typing after START.
+
+The optimized ROM uses 506 banks and all six generated head tiles. Its bank-0
+driver occupies 11,948 bytes. The ROM SHA-256 is
+`be630b5bdf3bd9f32524620835c96bfe126bb5a3d28c70d9ae1141298abf5d34`.
+
+For the separate synthetic Champion test with all 128 memory slots occupied,
+the mean over tokens 128–131 fell from 11,591,069 to 11,058,469 M-cycles.
+Run `cargo test --release -p gbf-bench --test hopfield_rom_parity --test tmac_moe_regression -- --include-ignored --nocapture`
+to check full-ring timing, logit and state parity, and bank crossings.
+
 ## Pocket Oracle UI
 
 Design: [`experiments/vsa-memory/ui_ux_fable_design.md`](../../../experiments/vsa-memory/ui_ux_fable_design.md) (layout, tiles, choreography) and [`experiments/vsa-memory/ui_ux_arch_spec.md`](../../../experiments/vsa-memory/ui_ux_arch_spec.md) (ordinary-stack 16 Hz service, bounded PPU commits). Implementation: `gbf-kernel/src/asm_impl_shell_oracle.rs` (UI bank + ROM0 `ui_tick`), poll sites in `asm_impl_state.rs` / `asm_impl_state_hopfield.rs`.
@@ -121,7 +151,8 @@ cargo run --release -p gbf-bench --bin verify-interactive-subword -- \
   /tmp/gbllm-champion-b5-e27/ckpt /home/bkase/gbllm-spark/training/artifacts/scifi_bpe_1024.json 24 \
   "Deep in the forest" "The ancient dragon" "The wizard cast" "The robot opened" "A spaceship landed"
 
-base=artifacts/builds/gbllm-scifi-champion-b5-split128-e27-interactive
+base=artifacts/builds/gbllm-scifi-champion-b5-split128-e27-interactive/rom
+bash scripts/review/scifi-champion-b5-e27-acceptance/verify.sh "$base.gb" "$base.sym"
 cargo run --release -p gbf-bench --bin record-dmg-video -- \
   --rom "$base.gb" --sym "$base.sym" --prompt 'Deep in the forest' \
   --out docs/experiments/interactive-scifi-champion-b5-e27/pocket-oracle-demo.mp4 \
