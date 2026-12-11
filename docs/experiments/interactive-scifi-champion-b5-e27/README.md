@@ -8,7 +8,39 @@ Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block
 
 ![Game Boy DMG framebuffer at THE END after JOYP prompt entry "Deep in the forest" and 24-token generation](framebuffer.png)
 
-## Faster T-MAC build
+## Faster integer normalization and projections
+
+Rebuilding the same Champion checkpoint with register-based normalization
+and projection scaling reduces mean steady generation time from **9.340 to
+8.816 seconds/token** on an emulated stock DMG (5.6% less time). The baseline
+is `7fb7dd6`. Each run uses the reproduction commands below, with the animated
+shell, 24 sampled IDs per prompt and 23 steady intervals after the first
+sample. All 120 IDs and all five VRAM story pages matched the integer host
+and the baseline. Weights, sampler, context length and UI are unchanged.
+
+| Prompt | Baseline s/token | New s/token |
+|---|---:|---:|
+| Deep in the forest | 9.349 | 8.822 |
+| The ancient dragon | 9.338 | 8.815 |
+| The wizard cast | 9.342 | 8.818 |
+| The robot opened | 9.314 | 8.794 |
+| A spaceship landed | 9.356 | 8.832 |
+
+Normalization keeps the 32-bit threshold and later the scaled magnitude in
+registers. The up projection uses a single 16-by-8 multiply whenever either
+operand fits in a byte. Otherwise the product always saturates. The wide
+down projection takes a shorter path for a byte scale and a 16-bit magnitude,
+retaining the full calculation for larger inputs.
+
+The cartridge uses 506 banks, six generated head tiles and an 11,639-byte
+bank-0 driver. ROM SHA-256 is
+`ab740437202faa1563f522adf2d8cb900abc5fffae781e57cffa3512482263f9`.
+The separate synthetic full-ring test averaged 10,562,938 M-cycles
+(10.074 seconds/token) over tokens 128–131 with both readers scanning all
+128 slots. The test command in the next section covers that run and the
+projection rounding, saturation and wide-scale cases.
+
+## Earlier T-MAC build
 
 The original timing, hash, and media below describe commit `09d0860`.
 The optimized build uses commit `eba506b`.

@@ -428,9 +428,9 @@ fn hopfield_champion_e27x5_sampling_rom_full_logit_state_and_ring_parity() {
             m as f64 / DMG_M_CYCLES_PER_SECOND as f64,
             ring.valid_len
         );
-        // Fixed checkpoint and RNG. Before paired T-MAC loads and reverse
-        // LUT builds these four steps took 10,095,501..10,258,410 M-cycles.
-        assert!(m < 9_800_000, "Champion token {tok} took {m} M-cycles");
+        // Fixed checkpoint and RNG. Before register-based normalization
+        // and scaling these four steps took over 9.6M M-cycles each.
+        assert!(m < 9_300_000, "Champion token {tok} took {m} M-cycles");
         let ctx = format!("champion token {tok}");
         let logits: Vec<i32> = trace.logit_pages.iter().flatten().copied().collect();
         assert_eq!(
@@ -702,8 +702,8 @@ fn hopfield_champion_e27x5_full_ring_steady_state_timing_and_parity() {
     }
     check_ring(&mut emu, &ring, true, 0);
     let full: Vec<u64> = cycles[128..].to_vec();
-    // Include both readers scanning all 128 slots (previous mean 11,591,069).
-    assert!(full.iter().all(|&m| m < 11_150_000), "full ring: {full:?}");
+    // Budget both readers scanning all 128 slots.
+    assert!(full.iter().all(|&m| m < 10_650_000), "full ring: {full:?}");
     let mean = full.iter().sum::<u64>() as f64 / full.len() as f64;
     eprintln!(
         "Champion full-ring (valid_len=128) tokens 128..131: {full:?} M; mean {:.0} M = {:.3} s/tok; \
