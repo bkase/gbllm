@@ -4648,10 +4648,81 @@ pub(crate) struct TmacGenHeadChunk {
 const GEN_HEAD_CHUNK_OVERHEAD: usize = 11;
 /// Exact byte size of one code-generated 32-lane (8-group × 4-plane) tied-head
 /// output row.
-const GEN_HEAD_ROW_BYTES: usize = 219;
-/// Maximum generated tied-head rows fitting in one whole 16 KiB ROMX bank (`74`).
+const GEN_HEAD_ROW_BYTES: usize = 210;
+/// Maximum generated tied-head rows fitting in one whole 16 KiB ROMX bank (`77`).
 const GEN_HEAD_MAX_ROWS_PER_BANK: usize =
     (BANK_BYTES - GEN_HEAD_CHUNK_OVERHEAD) / GEN_HEAD_ROW_BYTES;
+
+/// Fill an interleaved i16 LUT starting at H:00. Walk the Gray path backwards
+/// so PUSH HL stores each sum little-endian at its original rank. As in the
+/// generated head, interrupts are disabled and no calls or UI polls may run
+/// until the ordinary stack has been restored. SPSAVE is idle between matvecs.
+fn emit_tmac_interleaved_group(asm: &mut ModelAsm, steps: &[(u8, i8)], last: &[u8], zero: u8) {
+    asm.i(Instr::LdDirectFromSp { addr: SPSAVE });
+    let bytes = 2 * (steps.len() + 1);
+    for _ in 0..(bytes >> 8) {
+        asm.i(Instr::Inc8 {
+            dst: IncDec8Target::Reg(Reg8::H),
+        });
+    }
+    ld_r_imm(asm, Reg8::L, bytes as u8);
+    asm.i(Instr::LdSpFromHl);
+
+    // Coordinate zero changes most often. Cache both signs, including the
+    // exact i16 negation of -128, so either direction costs one ADD HL,rr.
+    for (i, reg) in [Reg8::C, Reg8::B, Reg8::E, Reg8::D].into_iter().enumerate() {
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_Q + i as u8),
+        });
+        ld_rr(asm, reg, Reg8::A);
+    }
+    let add_delta = |asm: &mut ModelAsm, coord: u8, diff: i8| {
+        if coord == 0 {
+            asm.i(Instr::AddHl {
+                src: if diff > 0 {
+                    Reg16Data::BC
+                } else {
+                    Reg16Data::DE
+                },
+            });
+        } else {
+            let off = HRAM_TMAC_Q + 4 * coord + if diff < 0 { 2 } else { 0 };
+            asm.i(Instr::LdAFromHighDirect {
+                offset: HighDirectOffset::new(off),
+            });
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::L),
+            });
+            ld_rr(asm, Reg8::L, Reg8::A);
+            asm.i(Instr::LdAFromHighDirect {
+                offset: HighDirectOffset::new(off + 1),
+            });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::H),
+            });
+            ld_rr(asm, Reg8::H, Reg8::A);
+        }
+    };
+
+    // Last tuple is (+1,+1,+1,+1) for trits, (0,0,0,3) for head planes.
+    ld16(asm, Reg16Data::HL, 0);
+    for (coord, &digit) in last.iter().enumerate() {
+        let delta = digit as i8 - zero as i8;
+        for _ in 0..delta.unsigned_abs() {
+            add_delta(asm, coord as u8, delta.signum());
+        }
+    }
+    asm.i(Instr::Push {
+        src: Reg16Stack::HL,
+    });
+    for &(coord, diff) in steps.iter().rev() {
+        add_delta(asm, coord, -diff);
+        asm.i(Instr::Push {
+            src: Reg16Stack::HL,
+        });
+    }
+    emit_v2_restore_sp_ret(asm);
+}
 
 /// Build the self-contained switchable ROM bank holding the unrolled
 /// Gray-order SRAM LUT builders for [`PagedHeadStorage::SramFull`].
@@ -4664,7 +4735,7 @@ const GEN_HEAD_MAX_ROWS_PER_BANK: usize =
 ///   words at `((lut_page0 + 2*j) << 8) + 2*rank` (used by code-generated
 ///   `POP`-stream head tiles).
 ///
-/// Both take `A = tile_lane_base`, read only WRAM `l_act` and HRAM
+/// Both take `A = tile_lane_base`, use WRAM `l_act` and `SPSAVE` plus HRAM
 /// `$FF90..$FFAC`, and return via `ret`.
 fn build_tmac_lut_bank(
     d_model: usize,
@@ -4884,46 +4955,8 @@ fn build_tmac_lut_bank(
     }
     asm.i(Instr::Ret { cond: None });
 
-    // Unrolled 256-entry Gray-order interleaved 16-bit LE table builder:
-    // H = start page, L = 0, BC = running i16 sum; writes (lo, hi) sequentially
-    // across 512 bytes (`H<<8 .. (H+2)<<8`) for direct `LD SP, addr / POP` reads.
     asm.label("tmac_build_group_interleaved");
-    ld16(&mut asm, Reg16Data::BC, 0);
-    ld_r_imm(&mut asm, Reg8::L, 0);
-    asm.i(Instr::XorA {
-        src: AluSrc8::Reg(Reg8::A),
-    });
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    for &(coord, diff) in &steps {
-        let off_lo = HRAM_TMAC_Q + 4 * coord + if diff < 0 { 2 } else { 0 };
-        let off_hi = off_lo + 1;
-        asm.i(Instr::LdAFromHighDirect {
-            offset: HighDirectOffset::new(off_lo),
-        });
-        asm.i(Instr::AddA {
-            src: AluSrc8::Reg(Reg8::C),
-        });
-        ld_rr(&mut asm, Reg8::C, Reg8::A);
-        asm.i(Instr::LdReg16AddrFromA {
-            dst: Reg16Addr::Hli,
-        });
-        asm.i(Instr::LdAFromHighDirect {
-            offset: HighDirectOffset::new(off_hi),
-        });
-        asm.i(Instr::AdcA {
-            src: AluSrc8::Reg(Reg8::B),
-        });
-        ld_rr(&mut asm, Reg8::B, Reg8::A);
-        asm.i(Instr::LdReg16AddrFromA {
-            dst: Reg16Addr::Hli,
-        });
-    }
-    asm.i(Instr::Ret { cond: None });
+    emit_tmac_interleaved_group(&mut asm, &steps, &gray[255], 0);
 
     let (bytes, _labels) = asm.finish()?;
     if bytes.len() > BANK_BYTES {
@@ -5343,89 +5376,7 @@ fn build_tmac_ffn_lut_bank(
 
     // --- tmac_build_t3_primary_group (H = page_hi, writes 162 interleaved LE bytes) ---
     asm.label("tmac_build_t3_primary_group");
-    emit_seed_neg_sum(&mut asm);
-    // Keep signed q0 in DE: coordinate 0 changes on 54 of the 80 Gray steps,
-    // saving 4 M-cycles per coord-0 transition via register add/sub.
-    asm.i(Instr::LdAFromHighDirect {
-        offset: HighDirectOffset::new(HRAM_TMAC_Q),
-    });
-    ld_rr(&mut asm, Reg8::E, Reg8::A);
-    asm.i(Instr::LdAFromHighDirect {
-        offset: HighDirectOffset::new(HRAM_TMAC_Q + 1),
-    });
-    ld_rr(&mut asm, Reg8::D, Reg8::A);
-    ld_r_imm(&mut asm, Reg8::L, 0);
-    ld_rr(&mut asm, Reg8::A, Reg8::C);
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    ld_rr(&mut asm, Reg8::A, Reg8::B);
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
-    });
-    for &(coord, diff) in &steps {
-        if coord == 0 {
-            if diff > 0 {
-                ld_rr(&mut asm, Reg8::A, Reg8::C);
-                asm.i(Instr::AddA {
-                    src: AluSrc8::Reg(Reg8::E),
-                });
-                ld_rr(&mut asm, Reg8::C, Reg8::A);
-                asm.i(Instr::LdReg16AddrFromA {
-                    dst: Reg16Addr::Hli,
-                });
-                ld_rr(&mut asm, Reg8::A, Reg8::B);
-                asm.i(Instr::AdcA {
-                    src: AluSrc8::Reg(Reg8::D),
-                });
-                ld_rr(&mut asm, Reg8::B, Reg8::A);
-                asm.i(Instr::LdReg16AddrFromA {
-                    dst: Reg16Addr::Hli,
-                });
-            } else {
-                ld_rr(&mut asm, Reg8::A, Reg8::C);
-                asm.i(Instr::SubA {
-                    src: AluSrc8::Reg(Reg8::E),
-                });
-                ld_rr(&mut asm, Reg8::C, Reg8::A);
-                asm.i(Instr::LdReg16AddrFromA {
-                    dst: Reg16Addr::Hli,
-                });
-                ld_rr(&mut asm, Reg8::A, Reg8::B);
-                asm.i(Instr::SbcA {
-                    src: AluSrc8::Reg(Reg8::D),
-                });
-                ld_rr(&mut asm, Reg8::B, Reg8::A);
-                asm.i(Instr::LdReg16AddrFromA {
-                    dst: Reg16Addr::Hli,
-                });
-            }
-        } else {
-            let off_lo = HRAM_TMAC_Q + 4 * coord + if diff < 0 { 2 } else { 0 };
-            let off_hi = off_lo + 1;
-            asm.i(Instr::LdAFromHighDirect {
-                offset: HighDirectOffset::new(off_lo),
-            });
-            asm.i(Instr::AddA {
-                src: AluSrc8::Reg(Reg8::C),
-            });
-            ld_rr(&mut asm, Reg8::C, Reg8::A);
-            asm.i(Instr::LdReg16AddrFromA {
-                dst: Reg16Addr::Hli,
-            });
-            asm.i(Instr::LdAFromHighDirect {
-                offset: HighDirectOffset::new(off_hi),
-            });
-            asm.i(Instr::AdcA {
-                src: AluSrc8::Reg(Reg8::B),
-            });
-            ld_rr(&mut asm, Reg8::B, Reg8::A);
-            asm.i(Instr::LdReg16AddrFromA {
-                dst: Reg16Addr::Hli,
-            });
-        }
-    }
-    asm.i(Instr::Ret { cond: None });
+    emit_tmac_interleaved_group(&mut asm, &steps, &gray[80], 1);
 
     // --- tmac_build_t3_suffix_group (H = lo_page, D = hi_page, offsets 162..=242) ---
     if suff > 0 {
@@ -5898,7 +5849,7 @@ fn emit_tmac_gen_tile_run(asm: &mut ModelAsm) {
     asm.i(Instr::JpHl);
 }
 
-/// Pre-encoded 219-byte template and patch offsets for one code-generated
+/// Pre-encoded 210-byte template and patch offsets for one code-generated
 /// 32-lane (8-group × 4-plane) tied-head output row.
 struct TmacGenHeadRowTemplate {
     bytes: [u8; GEN_HEAD_ROW_BYTES],
@@ -5906,7 +5857,7 @@ struct TmacGenHeadRowTemplate {
     out_off: usize,
 }
 
-/// Build the exact 219-byte straight-line SM83 template for one code-generated
+/// Build the exact 210-byte straight-line SM83 template for one code-generated
 /// 32-lane (8-group × 4-plane) tied-head output row, returning the template
 /// bytes together with `lut_offs[plane_idx][g]` (byte offset of each 16-bit LE
 /// SRAM LUT address immediate for `plane_idx` 0..4 corresponding to planes 3,
@@ -5994,38 +5945,40 @@ fn build_tmac_gen_head_row_template() -> Result<TmacGenHeadRowTemplate, ModelRom
             )?;
         } else {
             // Planes 2, 1, 0: A:HL := A:DE + sx24(HL)
+            // BC is dead after the last lookup. Save the old high byte,
+            // turn bit 15 into a sign byte, then fold in the carry from
+            // the low word. Six bytes / seven M-cycles for either sign.
             push(
                 &mut tpl,
                 Instr::Ld8Reg {
                     dst: Reg8::B,
+                    src: Reg8::A,
+                },
+            )?;
+            push(
+                &mut tpl,
+                Instr::Ld8Reg {
+                    dst: Reg8::A,
                     src: Reg8::H,
+                },
+            )?;
+            push(
+                &mut tpl,
+                Instr::AddA {
+                    src: AluSrc8::Reg(Reg8::A),
+                },
+            )?;
+            push(
+                &mut tpl,
+                Instr::SbcA {
+                    src: AluSrc8::Reg(Reg8::A),
                 },
             )?;
             push(&mut tpl, Instr::AddHl { src: Reg16Data::DE })?;
             push(
                 &mut tpl,
                 Instr::AdcA {
-                    src: AluSrc8::Imm(0),
-                },
-            )?;
-            push(
-                &mut tpl,
-                Instr::Bit {
-                    bit: BitIndex::new(7).expect("bit 7"),
-                    target: CbTarget::Reg(Reg8::B),
-                },
-            )?;
-            push(
-                &mut tpl,
-                Instr::JrRel {
-                    cond: Some(Cond::Z),
-                    off: 1,
-                },
-            )?;
-            push(
-                &mut tpl,
-                Instr::Dec8 {
-                    dst: IncDec8Target::Reg(Reg8::A),
+                    src: AluSrc8::Reg(Reg8::B),
                 },
             )?;
             if p_idx < 3 {
@@ -6156,7 +6109,7 @@ fn build_tmac_gen_head_chunk(
         addr: crate::asm_impl_model::SPSAVE,
     })?);
 
-    // Straight-line body: 219 bytes per output row.
+    // Straight-line body: 210 bytes per output row.
     for id in id_lo..(id_lo + rows) {
         let row_start = out.len();
         out.extend_from_slice(&tpl.bytes);
@@ -9011,6 +8964,61 @@ fn emit_tmac_tile_loop(
     );
 }
 
+/// Consume an even primary row through SP, two packed ranks per POP.
+/// HL indexes the interleaved tables, BC is the running signed sum. Each
+/// pair after the seed costs 23 M-cycles instead of 26 (plus the same
+/// one-cycle page-31 adjustment). The whole row must fit in this bank.
+fn emit_tmac_pop_primary(asm: &mut ModelAsm, g: usize, p31_hi: u8) {
+    debug_assert!(g.is_multiple_of(2));
+    asm.i(Instr::LdSpFromHl);
+    for idx in 0..g {
+        match idx {
+            0 => ld_r_imm(asm, Reg8::H, 0xA1),
+            31 => ld_r_imm(asm, Reg8::H, p31_hi),
+            _ => asm.i(Instr::Inc8 {
+                dst: IncDec8Target::Reg(Reg8::H),
+            }),
+        }
+        if idx % 2 == 0 {
+            asm.i(Instr::Pop {
+                dst: Reg16Stack::DE,
+            });
+            ld_rr(asm, Reg8::L, Reg8::E);
+        } else {
+            ld_rr(asm, Reg8::L, Reg8::D);
+        }
+        // Ranks are even offsets 0..=160, so HLI never crosses a page.
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        if idx != 0 {
+            asm.i(Instr::AddA {
+                src: AluSrc8::Reg(Reg8::C),
+            });
+        }
+        ld_rr(asm, Reg8::C, Reg8::A);
+        if idx == 0 {
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::B });
+        } else {
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+            asm.i(Instr::AdcA {
+                src: AluSrc8::Reg(Reg8::B),
+            });
+            ld_rr(asm, Reg8::B, Reg8::A);
+        }
+    }
+}
+
+/// Leave the weight stream before a call, preserving its next address in HL.
+fn emit_tmac_restore_stack(asm: &mut ModelAsm) {
+    ld_rr(asm, Reg8::D, Reg8::H);
+    ld_rr(asm, Reg8::E, Reg8::L);
+    emit_load_hl_from(asm, SPSAVE);
+    asm.i(Instr::LdSpFromHl);
+    ld_rr(asm, Reg8::H, Reg8::D);
+    ld_rr(asm, Reg8::L, Reg8::E);
+}
+
 fn emit_tmac_tile_loop_rows(
     asm: &mut ModelAsm,
     out_base: u16,
@@ -9090,6 +9098,13 @@ fn emit_tmac_tile_loop_rows(
     let bank_next = asm.fresh("tmac_bnxt");
     let tile_done = asm.fresh("tmac_tdone");
 
+    // Amortize the stack switch over long rows. Short or odd rows use
+    // byte loads so we never overread padding or the next bank. Interrupts
+    // stay disabled. Restore SP before every call, UI poll and tile exit.
+    let stream = matches!(dot, TmacDotKind::Primary { g, .. } if g >= 16 && g.is_multiple_of(2));
+    if stream {
+        asm.i(Instr::LdDirectFromSp { addr: SPSAVE });
+    }
     asm.label(&row_loop);
     // Whole-row bank-span guard: matches `TmacBankPacker::push_row`.
     if row_bytes == 1 {
@@ -9114,55 +9129,71 @@ fn emit_tmac_tile_loop_rows(
         });
         asm.jr(Some(Cond::C), &bank_ok);
         asm.label(&bank_next);
+        if stream {
+            emit_load_hl_from(asm, SPSAVE);
+            asm.i(Instr::LdSpFromHl);
+        }
         asm.call("tmac_next_bank");
         asm.label(&bank_ok);
     }
 
     // Inlined dot body: eliminates 10 M-cycles (`call` + `ret`) per row.
     match dot {
+        TmacDotKind::Primary { g, p31_hi } if stream => emit_tmac_pop_primary(asm, g, p31_hi),
         TmacDotKind::Primary { g, p31_hi } => emit_tmac_primary_dot_body(asm, g, p31_hi),
         TmacDotKind::Suffix { suff, p31_hi } => emit_tmac_suffix_dot_body(asm, suff, p31_hi, true),
     }
 
-    // Write/accumulate BC into [HRAM_TMAC_FFN_OUT] using DE so HL stays live.
+    // Use HLI for the output. SP already holds the next stream address
+    // on the paired path. Otherwise park the byte cursor in DE.
+    if !stream {
+        ld_rr(asm, Reg8::D, Reg8::H);
+        ld_rr(asm, Reg8::E, Reg8::L);
+    }
     asm.i(Instr::LdAFromHighDirect {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_LO),
     });
-    ld_rr(asm, Reg8::E, Reg8::A);
+    ld_rr(asm, Reg8::L, Reg8::A);
     asm.i(Instr::LdAFromHighDirect {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
     });
-    ld_rr(asm, Reg8::D, Reg8::A);
+    ld_rr(asm, Reg8::H, Reg8::A);
     match mode {
         TmacAccMode::Store16 => {
             ld_rr(asm, Reg8::A, Reg8::C);
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
             ld_rr(asm, Reg8::A, Reg8::B);
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
         }
         TmacAccMode::Add16 => {
-            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
             asm.i(Instr::AddA {
                 src: AluSrc8::Reg(Reg8::C),
             });
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE }); // INC rr preserves Carry
-            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            }); // HLI preserves Carry
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
             asm.i(Instr::AdcA {
                 src: AluSrc8::Reg(Reg8::B),
             });
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
         }
         TmacAccMode::Store24 => {
             ld_rr(asm, Reg8::A, Reg8::C);
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
             ld_rr(asm, Reg8::A, Reg8::B);
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
             // A still holds B; sign-extend B into byte 2 (0xFF if B < 0 else 0x00).
             asm.i(Instr::AddA {
                 src: AluSrc8::Reg(Reg8::A),
@@ -9170,25 +9201,28 @@ fn emit_tmac_tile_loop_rows(
             asm.i(Instr::SbcA {
                 src: AluSrc8::Reg(Reg8::A),
             });
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
         }
         TmacAccMode::Add24 => {
             let pos_sign = asm.fresh("tmac_pos");
-            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
             asm.i(Instr::AddA {
                 src: AluSrc8::Reg(Reg8::C),
             });
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE }); // preserves Carry
-            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            }); // preserves Carry
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
             asm.i(Instr::AdcA {
                 src: AluSrc8::Reg(Reg8::B),
             });
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE }); // preserves Carry
-            // Byte 2: [de] + (B < 0 ? 0xFF : 0x00) + Carry.
-            asm.i(Instr::LdAFromReg16Addr { src: Reg16Addr::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            }); // preserves Carry
+            // Byte 2: [hl] + (B < 0 ? 0xFF : 0x00) + Carry.
+            asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
             asm.i(Instr::AdcA {
                 src: AluSrc8::Imm(0),
             });
@@ -9201,18 +9235,26 @@ fn emit_tmac_tile_loop_rows(
                 dst: IncDec8Target::Reg(Reg8::A),
             });
             asm.label(&pos_sign);
-            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
-            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
         }
     }
-    ld_rr(asm, Reg8::A, Reg8::E);
+    ld_rr(asm, Reg8::A, Reg8::L);
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_LO),
     });
-    ld_rr(asm, Reg8::A, Reg8::D);
+    ld_rr(asm, Reg8::A, Reg8::H);
     asm.i(Instr::LdHighDirectFromA {
         offset: HighDirectOffset::new(HRAM_TMAC_FFN_OUT_HI),
     });
+
+    if stream {
+        asm.i(Instr::LdHlFromSpPlus { off: 0 });
+    } else {
+        ld_rr(asm, Reg8::H, Reg8::D);
+        ld_rr(asm, Reg8::L, Reg8::E);
+    }
 
     // 16-bit remaining-row decrement.
     asm.i(Instr::LdAFromHighDirect {
@@ -9246,10 +9288,16 @@ fn emit_tmac_tile_loop_rows(
         asm.i(Instr::LdHighDirectFromA {
             offset: HighDirectOffset::new(HRAM_TMAC_REM_LO),
         });
+        if stream {
+            emit_tmac_restore_stack(asm);
+        }
         emit_ui_poll(asm, false);
     }
     asm.jp(None, &row_loop);
     asm.label(&tile_done);
+    if stream {
+        emit_tmac_restore_stack(asm);
+    }
     emit_ui_poll(asm, true);
 }
 
