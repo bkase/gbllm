@@ -4,6 +4,9 @@ gbllm trains a small recurrent language model, hardens it for integer
 inference, lowers its weights into LR35902 machine code, and packages the model,
 tokenizer, sampler, and interactive shell into an 8 MiB Game Boy cartridge.
 
+[Play local ROMs in a browser](tools/player/README.md) with keyboard and
+touch controls, accelerated generation and live build discovery.
+
 This README describes the product that actually runs today:
 
 - ROM: `artifacts/builds/gbllm-dense-d192-interactive.gb`

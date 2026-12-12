@@ -17,7 +17,8 @@ use gbf_emu::{
 };
 use gbf_hw::joypad::Button;
 use gbf_kernel::asm_impl_shell::oracle::{
-    ORACLE_STATE_DONE, ORACLE_STATE_TYPING, ORACLE_STORY_COLS, oracle_story_layout,
+    ORACLE_PHASE_TITLE, ORACLE_STATE_DONE, ORACLE_STATE_TYPING, ORACLE_STORY_COLS,
+    oracle_story_layout,
 };
 use gbf_kernel::asm_impl_shell::{
     SHELL_PROMPT_CAP, SUBWORD_CURSOR_TILE, SUBWORD_KEY_BYTES, SUBWORD_SPACE_BYTE, TRANSCRIPT_COLS,
@@ -161,14 +162,27 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
         .load_rom(&rom.rom)
         .expect("interactive controls ROM loads");
     let budget = CycleBudget::Clock(DMG_FRAME_CLOCK_CYCLES.saturating_mul(600));
+    emu.run_fast_for(CycleBudget::Clock(
+        DMG_FRAME_CLOCK_CYCLES.saturating_mul(32),
+    ))
+    .expect("advance to splash");
+    assert_eq!(emu.peek(rom.oracle_wram.phase).unwrap(), ORACLE_PHASE_TITLE);
+    assert_eq!(emu.peek(0x9a02).unwrap(), 1);
+    assert_eq!(emu.peek(0x9a11).unwrap(), 0);
+    emu.set_joypad(JoypadFrame::pressed(Button::A));
     assert!(
         matches!(
-            emu.run_fast_until_pc(rom.idle_pc, budget)
+            emu.run_fast_until_pc(rom.idle_pc, CycleBudget::Clock(DMG_FRAME_CLOCK_CYCLES.saturating_mul(32)))
                 .expect("boot to keyboard idle"),
             RunOutcome::TrapHit { kind: TrapKind::Pc { addr }, .. } if addr == rom.idle_pc
         ),
         "boot must reach keyboard idle"
     );
+
+    run_past_to(&mut emu, rom.idle_pc, budget, "held splash skip");
+    assert_eq!(emu.peek(rom.prompt_byte_len_addr).unwrap(), 0);
+    emu.set_joypad(JoypadFrame::default());
+    run_past_to(&mut emu, rom.idle_pc, budget, "release splash skip");
 
     // An empty START must return directly to idle. The tokenizer breakpoint
     // makes this fail if the empty-prompt guard is accidentally bypassed.
@@ -285,6 +299,11 @@ fn interactive_controls_backspace_cap_empty_submit_and_reuse_real_joyp() {
             .expect("read reset token length"),
         0
     );
+    assert_eq!(emu.peek_range(0x9c22, 16).unwrap(), b"THE END    01/01");
+    assert_eq!(emu.peek_range(0x9c42, 16).unwrap(), [0x18; 16]);
+    assert_eq!(emu.peek_range(0x9c62, 16).unwrap(), b"START: NEW STORY");
+    assert_eq!(emu.peek_range(0x9c82, 16).unwrap(), [b' '; 16]);
+    assert_eq!(emu.peek(0xfe10).unwrap(), 0, "finished cursor is hidden");
     // A on THE END does not type: only START begins a new story.
     tap_at_idle(&mut emu, rom.idle_pc, Button::A, budget);
     assert_eq!(emu.peek(rom.prompt_byte_len_addr).expect("plen"), 0);

@@ -17,7 +17,9 @@ use gbf_emu::{
     BootMode, ClockCycles, CycleBudget, DeterminismPolicy, Emulator, JoypadFrame, RunOutcome,
     TraceDropPolicy,
 };
-use gbf_kernel::asm_impl_shell::{SUBWORD_KEY_BYTES, build_state_subword_shell_rom};
+use gbf_kernel::asm_impl_shell::{
+    PromptExperiment, PromptTable, SUBWORD_KEY_BYTES, build_state_subword_shell_rom,
+};
 use gbf_kernel::asm_impl_state::{
     PagedHeadStorage, S_ARGMAX_ADDR, S_INPUT_ADDR, S_INPUT_HI_ADDR, S_RNG_ADDR, S_SAMPLED_ADDR,
     S_SAMPLED_HI_ADDR, SRAM_FULL_LOGITS_BASE, StateMultiTokenRom, WeightLowering,
@@ -444,7 +446,7 @@ fn hopfield_champion_e27x5_sampling_rom_full_logit_state_and_ring_parity() {
         );
         // Fixed checkpoint and RNG. Before the word square, Hopfield and
         // SRAM scan optimizations these steps took 9.06–9.23 million M-cycles.
-        assert!(m < 8_820_000, "Champion token {tok} took {m} M-cycles");
+        assert!(m < 8_600_000, "Champion token {tok} took {m} M-cycles");
         let ctx = format!("champion token {tok}");
         let logits: Vec<i32> = trace.logit_pages.iter().flatten().copied().collect();
         assert_eq!(
@@ -495,7 +497,14 @@ fn synthetic_bpe(vocab: usize) -> (BpeModel, Vec<Vec<u8>>, Vec<(u16, u16)>) {
         hex.insert(b.to_string(), serde_json::json!(format!("{b:02x}")));
     }
     for rank in 0..(vocab - 256) {
-        let (a, b) = ((rank / 256) as u16, (rank % 256) as u16);
+        // Exercise the last and first 75-byte records on either side of
+        // a bank boundary (218 rows/bank), and the final vocabulary id.
+        let (a, b) = match 256 + rank {
+            435 => (88, 65),  // XA
+            436 => (88, 66),  // XB
+            1023 => (88, 67), // XC
+            _ => ((rank / 256) as u16, (rank % 256) as u16),
+        };
         merges.push((a, b));
         id_bytes.push(vec![a as u8, b as u8]);
         hex.insert(
@@ -516,20 +525,62 @@ fn synthetic_bpe(vocab: usize) -> (BpeModel, Vec<Vec<u8>>, Vec<(u16, u16)>) {
 
 #[test]
 fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
+    check_shell_prefill(None);
+}
+
+#[test]
+fn experimental_prompt_table_preserves_state_and_writes_expected_slots() {
+    for tail in [0, 1, 2] {
+        check_shell_prefill(Some(PromptExperiment::ColdTail(tail)));
+    }
+}
+
+#[test]
+fn distilled_prompt_writes_check_shape_and_match_every_live_slot() {
+    let mut rows = vec![0u8; 1024 * 72];
+    assert!(PromptTable::decode(&rows[..rows.len() - 1]).is_err());
+    rows[24] = 128;
+    assert!(PromptTable::decode(&rows).is_err());
+    for (id, row) in rows.chunks_exact_mut(72).enumerate() {
+        row[..24].fill(id as u8);
+        row[24..].fill((id % 127 + 1) as u8);
+        row[25] = 129;
+    }
+    check_shell_prefill(Some(PromptExperiment::Distilled(
+        PromptTable::decode(&rows).unwrap(),
+    )));
+}
+
+fn check_shell_prefill(experiment: Option<PromptExperiment>) {
+    let tail = experiment.as_ref().map(PromptExperiment::tail);
     let lowered = champion_model(0x5EE1);
     let cfg =
         SamplerConfig::from_temperature(4, lowered.logit_dequant_step(), 0.6).expect("sampler");
     let (bpe, id_bytes, merges) = synthetic_bpe(lowered.topology.vocab);
     let n_gen = 3u8;
-    let rom = build_state_subword_shell_rom(
-        &lowered,
-        &cfg,
-        n_gen,
-        &subword_font_tiles(),
-        &id_bytes,
-        &merges,
-    )
+    let rom = if tail.is_none() {
+        build_state_subword_shell_rom(
+            &lowered,
+            &cfg,
+            n_gen,
+            &subword_font_tiles(),
+            &id_bytes,
+            &merges,
+        )
+    } else {
+        gbf_kernel::asm_impl_shell::build_state_subword_shell_rom_with_prompt_experiment(
+            &lowered,
+            &cfg,
+            n_gen,
+            &subword_font_tiles(),
+            &id_bytes,
+            &merges,
+            gbf_kernel::asm_impl_shell::SUBWORD_SHELL_DEFAULT_RNG_SEED,
+            experiment,
+        )
+    }
     .expect("Champion interactive shell ROM builds");
+    assert_eq!(rom.prompt_experiment.as_ref().map(|mode| mode.tail()), tail);
     eprintln!(
         "Champion shell: {} banks, {} / {} generated head tiles, Hopfield bank {:?}, driver {} B",
         rom.bank_count,
@@ -545,16 +596,45 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
     assert_eq!((rom.rom[0x0147], rom.rom[0x0149]), (0x1A, 0x03));
     let hw = rom.layout.hopfield.expect("Hopfield WRAM");
 
-    for (round, prompt) in ["ABCD", "Q"].into_iter().enumerate() {
+    // Keep the same cartridge running across prompts. Only the sampler's
+    // RNG should carry over when START returns to the keyboard.
+    let mut emu = emu_for(&rom.rom);
+    match emu.run_fast_until_pc(rom.idle_pc, budget()) {
+        Ok(RunOutcome::TrapHit { .. }) => {}
+        other => panic!("boot: {other:?}"),
+    }
+    for bank in 1..4u8 {
+        sram_fill(&mut emu, bank, |a| 0x5A ^ (a >> 3) as u8 ^ bank);
+    }
+    let mut rng = XorShift16::new(rom.rng_seed);
+    for (prompt, first) in [
+        ("ABCDE", 65),
+        ("XAZ", 435),
+        ("XBZ", 436),
+        ("XCZ", 1023),
+        ("Q", 81),
+    ] {
         let prompt_ids = bpe.encode(prompt);
+        assert_eq!(prompt_ids[0], first);
         // Host: prefill every prompt id with the full step (independent oracle
         // for the device's shortened prefix path), then sample/feed back.
         let mut st = lowered.zero_state();
         let mut ring = lowered.new_hopfield_state().expect("ring");
-        let mut rng = XorShift16::new(rom.rng_seed);
+        let rng_before = rng.state();
         let mut trace = None;
-        for &id in &prompt_ids {
-            trace = Some(lowered.step(usize::from(id), &mut st, Some(&mut ring)));
+        let lookup = |i| tail.is_some_and(|n| prompt_ids.len() - i - 1 > usize::from(n));
+        for (i, &id) in prompt_ids.iter().enumerate() {
+            if lookup(i) {
+                gbf_bench::subword_demo::experimental_prompt_step(
+                    &lowered,
+                    id.into(),
+                    &mut st,
+                    &mut ring,
+                    rom.prompt_experiment.as_ref().unwrap(),
+                );
+            } else {
+                trace = Some(lowered.step(usize::from(id), &mut st, Some(&mut ring)));
+            }
         }
         let mut trace = trace.expect("prompt");
         let mut host_seq = Vec::new();
@@ -564,16 +644,6 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             if g + 1 < n_gen {
                 trace = lowered.step(pick, &mut st, Some(&mut ring));
             }
-        }
-        // Device: fresh boot per round keeps the RNG seed contract simple.
-        let _ = round;
-        let mut emu = emu_for(&rom.rom);
-        match emu.run_fast_until_pc(rom.idle_pc, budget()) {
-            Ok(RunOutcome::TrapHit { .. }) => {}
-            other => panic!("boot: {other:?}"),
-        }
-        for bank in 1..4u8 {
-            sram_fill(&mut emu, bank, |a| 0x5A ^ (a >> 3) as u8 ^ bank);
         }
         let script = subword_typing_script(prompt.as_bytes(), &SUBWORD_KEY_BYTES).expect("script");
         for frame in &script {
@@ -591,7 +661,26 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(dev_ids, prompt_ids, "on-device BPE");
-        for i in 0..n_ids {
+        let mut warm_state = lowered.zero_state();
+        let mut warm_ring = lowered.new_hopfield_state().expect("ring");
+        for (i, &id) in dev_ids.iter().enumerate() {
+            // Independently reconstruct the expected write, always advancing
+            // the true state even when the KV projection starts from zero.
+            let before = warm_ring.clone();
+            let mut expected = lowered.step(usize::from(id), &mut warm_state, Some(&mut warm_ring));
+            if lookup(i) {
+                let mut cold = before.clone();
+                expected =
+                    lowered.step(usize::from(id), &mut lowered.zero_state(), Some(&mut cold));
+                if matches!(rom.prompt_experiment, Some(PromptExperiment::Distilled(_))) {
+                    warm_ring = before;
+                    let mut values = [(id % 127 + 1) as i8; 48];
+                    values[1] = -127;
+                    warm_ring.push(&[id as u8; 24], &values);
+                } else {
+                    warm_ring = cold;
+                }
+            }
             let start = emu.m_cycle_count_floor().0;
             run_to(&mut emu, rom.warm_boundary_pc);
             let m = emu.m_cycle_count_floor().0 - start;
@@ -609,6 +698,34 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
                 (i + 1) as u8,
                 "prefill ring growth"
             );
+            assert_eq!(usize::from(emu.peek(hw.ring_head).unwrap()), warm_ring.head);
+            check_ring(&mut emu, &warm_ring, true, i);
+            assert_eq!(
+                emu.peek_range(rom.layout.state, 4 * warm_state.len())
+                    .unwrap(),
+                i32_bytes(&warm_state)
+            );
+            assert_eq!(
+                emu.peek_range(S_RNG_ADDR, 2).unwrap(),
+                rng_before.to_le_bytes()
+            );
+            if i > 0 && i + 1 < n_ids {
+                assert!(m < 3_600_000, "prefix insert took {m} M");
+            }
+            if i > 0 && lookup(i) {
+                assert!(m < 80_000, "lookup insert took {m} M");
+            }
+            if (i == 0 && n_ids > 1) || lookup(i) {
+                assert!(m < 620_000, "cold insert took {m} M");
+                let sh = rom.layout.shell.unwrap();
+                assert_eq!(
+                    emu.peek_range(sh.ui_tel_experts(), 3).unwrap(),
+                    expected.selected_experts[..3]
+                        .iter()
+                        .map(|&e| e as u8)
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         let mut dev_seq = Vec::new();
         for g in 0..n_gen {
@@ -641,7 +758,15 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             "prompt {prompt:?}: ring metadata"
         );
         check_ring(&mut emu, &ring, true, 0);
+        for _ in 0..8 {
+            run_to(&mut emu, rom.idle_pc);
+        }
+        emu.set_joypad(JoypadFrame::pressed(gbf_hw::joypad::Button::Start));
         run_to(&mut emu, rom.idle_pc);
+        emu.set_joypad(JoypadFrame::default());
+        for _ in 0..60 {
+            run_to(&mut emu, rom.idle_pc);
+        }
     }
 }
 
@@ -717,7 +842,7 @@ fn hopfield_champion_e27x5_full_ring_steady_state_timing_and_parity() {
     check_ring(&mut emu, &ring, true, 0);
     let full: Vec<u64> = cycles[128..].to_vec();
     // Budget both readers scanning all 128 slots.
-    assert!(full.iter().all(|&m| m < 10_200_000), "full ring: {full:?}");
+    assert!(full.iter().all(|&m| m < 9_600_000), "full ring: {full:?}");
     let mean = full.iter().sum::<u64>() as f64 / full.len() as f64;
     eprintln!(
         "Champion full-ring (valid_len=128) tokens 128..131: {full:?} M; mean {:.0} M = {:.3} s/tok; \
@@ -726,5 +851,75 @@ fn hopfield_champion_e27x5_full_ring_steady_state_timing_and_parity() {
         mean / DMG_M_CYCLES_PER_SECOND as f64,
         cycles[0],
         cycles[0] as f64 / DMG_M_CYCLES_PER_SECOND as f64
+    );
+}
+
+#[test]
+fn state_updates_match_signed_ties_and_saturation() {
+    for compact in [true, false] {
+        check_state_update_rails(compact);
+    }
+}
+
+fn check_state_update_rails(compact: bool) {
+    use gbf_kernel::model_ref::TernaryLayer;
+    use gbf_kernel::state_model_ref::STATE_CLAMP;
+    let mut model = champion_model(0x541F);
+    let d = model.topology.d_model;
+    let mut h = model.zero_state();
+    // Repeated +16 normalized inputs. The first two rows force signed
+    // saturation. The third gives exactly -2^23 before the symmetric clamp.
+    model.emb_resid[..d].fill(32);
+    // An unused row outside i8 forces the general multiply path.
+    if !compact {
+        model.emb_resid[d] = 128;
+    }
+    let mut weights = vec![0; d * d];
+    weights[..d].fill(1);
+    weights[d..2 * d].fill(-1);
+    weights[2 * d..2 * d + 16].fill(-1);
+    let mut scales = vec![u16::MAX; d];
+    scales[2] = 32768;
+    model.state_in.layer = TernaryLayer::new(d, d, weights, scales).unwrap();
+    model.state_in.biases.fill(0);
+    model.state_in.biases[..3].copy_from_slice(&[-128 * d as i32, 128 * d as i32, 128 * 16]);
+    for (i, slot) in h.iter_mut().enumerate() {
+        let shift = [1, 3, 6, 8][i / (d / 4)];
+        model.decay_u8[i] = (256u16 - (256 >> shift)) as u8;
+        let half = 1 << (shift - 1);
+        *slot = [
+            half - 1,
+            half,
+            half + 1,
+            1 - half,
+            -half,
+            -half - 1,
+            STATE_CLAMP,
+            -STATE_CLAMP,
+        ][i % 8];
+    }
+    h[2] = 0;
+    let cfg = SamplerConfig::from_temperature(4, model.logit_dequant_step(), 0.6).unwrap();
+    let rom = build_state_multi_token_sampling_rom_with_paged_head_storage(
+        &model,
+        1,
+        &cfg,
+        WeightLowering::TmacPacked,
+        PagedHeadStorage::SramFull,
+    )
+    .unwrap();
+    let mut emu = emu_for(&rom.rom);
+    run_to(&mut emu, rom.token_start_pc);
+    for (offset, byte) in i32_bytes(&h).into_iter().enumerate() {
+        emu.poke(rom.layout.state + offset as u16, byte).unwrap();
+    }
+    emu.poke(S_INPUT_ADDR, 0).unwrap();
+    emu.poke(S_INPUT_HI_ADDR, 0).unwrap();
+    let _ = model.step(0, &mut h, model.new_hopfield_state().as_mut());
+    assert_eq!(&h[..3], &[STATE_CLAMP, -STATE_CLAMP, -STATE_CLAMP]);
+    run_to(&mut emu, rom.token_end_pc);
+    assert_eq!(
+        emu.peek_range(rom.layout.state, 4 * d).unwrap(),
+        i32_bytes(&h)
     );
 }

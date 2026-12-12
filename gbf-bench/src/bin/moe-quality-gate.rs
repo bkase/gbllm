@@ -140,11 +140,16 @@ fn fixed_sample(lowered: &IntStateLoweredModel, bpe: &BpeModel) -> (Vec<u16>, St
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let token_scores = args.last().is_some_and(|arg| arg == "--token-scores");
+    if token_scores {
+        args.pop();
+    }
     if args.len() < 3 || args.len() > 4 {
-        return Err(
-            invalid_data("usage: moe-quality-gate <bridged-dir> <val.npy> [positions]").into(),
-        );
+        return Err(invalid_data(
+            "usage: moe-quality-gate <bridged-dir> <val.npy> [positions] [--token-scores]",
+        )
+        .into());
     }
     let root = PathBuf::from(&args[1]);
     let val_path = PathBuf::from(&args[2]);
@@ -227,7 +232,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let target = targets[position];
         f32_bits += log_probability_bits(&f_logits, target);
-        int_bits += log_probability_bits(&i_logits, target);
+        let bits = log_probability_bits(&i_logits, target);
+        int_bits += bits;
+        if token_scores {
+            // One row per next-token prediction in chronological order.
+            let nats = bits * std::f64::consts::LN_2;
+            let correct = u8::from(trace.argmax_full == target);
+            println!("int_token {nats} {correct}");
+        }
         target_bytes += bpe
             .id_bytes(target as u16)
             .ok_or_else(|| invalid_data(format!("target id {target} is outside the tokenizer")))?

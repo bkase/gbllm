@@ -214,10 +214,10 @@ def load_bpe():
     return BPEModel.load(TOKENIZER_JSON)
 
 
-def load_teacher(device="cuda") -> TransformerTeacher:
+def load_teacher(device="cuda", *, source=TEACHER_DIR) -> TransformerTeacher:
     from gbtrain_torch.teacher import load_teacher_checkpoint
 
-    t = load_teacher_checkpoint(TEACHER_DIR, device=device)
+    t = load_teacher_checkpoint(source, device=device)
     t.eval()
     for p in t.parameters():
         p.requires_grad_(False)
@@ -250,16 +250,19 @@ _FUNCTION_WORDS = frozenset(
 
 @lru_cache(maxsize=1)
 def entity_token_mask() -> np.ndarray:
+    return content_mask(unigram_freq())
+
+
+def content_mask(freq: np.ndarray) -> np.ndarray:
     """Boolean ``[V]``: word-initial content-word tokens that are rare OR capitalized.
 
     A token qualifies iff its text, with leading whitespace stripped, is >= 3
     ASCII letters, not a function word (``_FUNCTION_WORDS``), and either
-    (a) it is word-initial (leading space) with val unigram frequency < 1e-3, or
+    (a) it is word-initial (leading space) with unigram frequency < 1e-3, or
     (b) its first letter is uppercase (names / proper nouns: Mia, Leo, Alice...).
     Mid-word BPE fragments ("ght", "ould") are excluded.
     """
     bpe = load_bpe()
-    freq = unigram_freq()
     V = len(freq)
     mask = np.zeros(V, dtype=bool)
     for i in range(V):
@@ -277,14 +280,14 @@ def entity_token_mask() -> np.ndarray:
 
 def _last_occurrence_distance(w: torch.Tensor) -> torch.Tensor:
     """``w [B, L]`` -> ``dist [B, L]``: distance to most recent earlier equal token (0 = none)."""
-    B, L = w.shape
-    eq = w[:, :, None] == w[:, None, :]  # [B, i, j]
-    lower = torch.ones(L, L, dtype=torch.bool, device=w.device).tril(-1)
-    eq = eq & lower
-    j_idx = torch.arange(L, device=w.device).view(1, 1, L).expand(B, L, L)
-    last_j = torch.where(eq, j_idx, torch.full_like(j_idx, -1)).amax(dim=-1)  # [B, L]
-    i_idx = torch.arange(L, device=w.device).view(1, L)
-    return torch.where(last_j >= 0, i_idx - last_j, torch.zeros_like(last_j))
+    # Stable sorting groups each token's occurrences in chronological order.
+    # Adjacent positions in a group give the nearest match without a [B,L,L]
+    # equality matrix or a quadratic int64 position tensor.
+    tokens, positions = w.sort(dim=1, stable=True)
+    distances = torch.zeros_like(positions)
+    same = tokens[:, 1:] == tokens[:, :-1]
+    distances[:, 1:] = torch.where(same, positions[:, 1:] - positions[:, :-1], 0)
+    return torch.empty_like(distances).scatter_(1, positions, distances)
 
 
 # --- core eval ----------------------------------------------------------------

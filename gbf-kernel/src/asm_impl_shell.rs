@@ -1485,6 +1485,53 @@ pub struct SubwordDemoRom {
     pub table_bytes: usize,
 }
 
+/// Optional research-only substitutions for intermediate prompt writes.
+/// Neither mode changes recurrent state, the last prompt pass or generation.
+#[derive(Debug, Clone)]
+#[doc(hidden)]
+pub enum PromptExperiment {
+    /// Fresh-state projections except for the last n intermediate tokens.
+    ColdTail(u8),
+    /// A learned table replaces every intermediate write, including the first.
+    Distilled(PromptTable),
+}
+
+/// Champion-only table. Each token stores 192 key bits (LSB first) and
+/// 48 signed value codes on the symmetric activation grid.
+#[derive(Debug, Clone)]
+#[doc(hidden)]
+pub struct PromptTable(Vec<([u8; 24], [i8; 48])>);
+
+impl PromptTable {
+    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() != 1024 * 72 {
+            return Err("expected 1024 prompt rows of 72 bytes");
+        }
+        let mut rows = Vec::with_capacity(1024);
+        for row in bytes.chunks_exact(72) {
+            if row[24..].contains(&128) {
+                return Err("value code -128 is outside the activation grid");
+            }
+            let values: [u8; 48] = row[24..].try_into().unwrap();
+            rows.push((row[..24].try_into().unwrap(), values.map(|v| v as i8)));
+        }
+        Ok(Self(rows))
+    }
+
+    pub fn row(&self, id: usize) -> &([u8; 24], [i8; 48]) {
+        &self.0[id]
+    }
+}
+
+impl PromptExperiment {
+    pub fn tail(&self) -> u8 {
+        match self {
+            Self::ColdTail(n) => *n,
+            Self::Distilled(_) => 0,
+        }
+    }
+}
+
 /// Self-contained typed-prompt subword cartridge. The user enters ASCII via
 /// JOYP, the ROM performs exact byte-BPE in a switchable tokenizer bank, warms
 /// the recurrent state from the resulting u16 ids, and renders sampled
@@ -1503,6 +1550,9 @@ pub struct SubwordShellRom {
     pub forward_pass_pc: u16,
     pub n_gen_tokens: u8,
     pub rng_seed: u16,
+    /// Experimental only. None preserves fully contextual prompt writes.
+    #[doc(hidden)]
+    pub prompt_experiment: Option<PromptExperiment>,
     /// Raw typed ASCII bytes (`SUBWORD_SHELL_PROMPT_CAP` bytes max).
     pub prompt_bytes_addr: u16,
     /// Raw typed-byte length.
@@ -2500,7 +2550,7 @@ pub fn build_state_subword_shell_rom_with_seed(
     merges: &[(u16, u16)],
     rng_seed: u16,
 ) -> Result<SubwordShellRom, ModelRomError> {
-    build_state_subword_shell_rom_impl(
+    build_state_subword_shell_rom_with_prompt_experiment(
         model,
         sampler,
         n_gen_tokens,
@@ -2508,6 +2558,7 @@ pub fn build_state_subword_shell_rom_with_seed(
         id_bytes,
         merges,
         rng_seed,
+        None,
     )
 }
 
@@ -2539,8 +2590,14 @@ pub fn is_supported_interactive_subword_topology(t: crate::state_model_ref::Stat
         && matches!(t.vocab, 1024 | 2048)
 }
 
+/// Research builder for approximate prompt writes. With ColdTail(n), only the
+/// last n *intermediate* tokens use contextual projections. Earlier tokens
+/// advance the real recurrent state but insert the zero-history KV for that
+/// token. The last prompt forward and all generation remain full passes.
+/// The normal compiler always passes None, retaining exact semantics.
 #[allow(clippy::too_many_arguments)]
-fn build_state_subword_shell_rom_impl(
+#[doc(hidden)]
+pub fn build_state_subword_shell_rom_with_prompt_experiment(
     model: &IntStateLoweredModel,
     sampler: &crate::decode::SamplerConfig,
     n_gen_tokens: u8,
@@ -2548,6 +2605,7 @@ fn build_state_subword_shell_rom_impl(
     id_bytes: &[Vec<u8>],
     merges: &[(u16, u16)],
     rng_seed: u16,
+    prompt_experiment: Option<PromptExperiment>,
 ) -> Result<SubwordShellRom, ModelRomError> {
     use crate::asm_impl_state::{S_INPUT_HI_ADDR, S_SAMPLED_HI_ADDR};
     use gbf_asm::isa::{IncDec8Target, Reg16Addr};
@@ -2615,7 +2673,6 @@ fn build_state_subword_shell_rom_impl(
     // generated-head tail packer (neither depends on bank numbering).
     let oracle_cfg = oracle::OracleConfig {
         n_gen_tokens,
-        mem_src: layout.hopfield.map(|hw| hw.valid_len),
         k_pre_seed: 64,
         k_full_seed: 136,
     };
@@ -2634,8 +2691,50 @@ fn build_state_subword_shell_rom_impl(
     extra_lengths.push(ui_bank_bytes);
     extra_lengths.push(tokenizer_bank_bytes);
     extra_lengths.extend(id_bytes_banks.iter().map(Vec::len));
-    let plan =
+    let mut plan =
         plan_state_rom_with_extra_lengths(model, layout, &extra_lengths, lowering, true, storage)?;
+    let mut first = crate::asm_impl_state::FirstWrite::plan(model, plan.bank_count);
+    if let Some(table) = &first {
+        // Reserve whole banks before placing the generated head chunks.
+        extra_lengths.extend(std::iter::repeat_n(BANK_BYTES, table.banks));
+        let reserved = plan_state_rom_with_extra_lengths(
+            model,
+            plan.layout.clone(),
+            &extra_lengths,
+            lowering,
+            true,
+            storage,
+        )?;
+        if reserved.bank_count <= plan.bank_count.next_power_of_two()
+            && reserved.tmac_head.map(|h| h.gen_tiles) >= plan.tmac_head.map(|h| h.gen_tiles)
+        {
+            plan = reserved;
+        } else {
+            first = None;
+        }
+    }
+    if prompt_experiment
+        .as_ref()
+        .is_some_and(|mode| first.is_none() || mode.tail() > SUBWORD_SHELL_PROMPT_CAP)
+    {
+        return Err(ModelRomError::UnsupportedTopology {
+            detail: "experimental prefill needs a fitting first-write table and a tail within prompt capacity".into(),
+        });
+    }
+    let learned = match &prompt_experiment {
+        Some(PromptExperiment::Distilled(table)) => {
+            if t.vocab != 1024
+                || model.hopfield.as_ref().map(|h| h.geometry)
+                    != Some(crate::state_model_ref::HopfieldGeometry::CHAMPION)
+            {
+                return Err(ModelRomError::UnsupportedTopology {
+                    detail: "distilled writes require the Champion geometry and vocabulary".into(),
+                });
+            }
+            Some(table)
+        }
+        _ => None,
+    };
     let ui_bank = plan.extras_bank0();
     let tokenizer_bank = ui_bank + 1;
     let id_bytes_bank0 = tokenizer_bank + 1;
@@ -2754,6 +2853,32 @@ fn build_state_subword_shell_rom_impl(
         // Hopfield: the intermediate id must still reach its KV insertion
         // (state stage + blocks 0..=write_after_block + K/V + insert), but
         // skips both reads, the later blocks, the head and the sampler.
+        if first.is_some() {
+            a_from(&mut asm, sh.widx);
+            asm.i(Instr::OrA {
+                src: AluSrc8::Reg(Reg8::A),
+            });
+            if let Some(tail) = prompt_experiment.as_ref().map(PromptExperiment::tail) {
+                // Always look up the first intermediate write. For the
+                // rest, B = current index + 1. Keep the last 'tail' insertions
+                // contextual. The final forward branched out above.
+                asm.jr(Some(Cond::Z), "ss_lookup");
+                a_from(&mut asm, tw.token_len);
+                asm.i(Instr::SubA {
+                    src: AluSrc8::Reg(Reg8::B),
+                });
+                asm.i(Instr::CpA {
+                    src: AluSrc8::Imm(tail + 1),
+                });
+                asm.jr(Some(Cond::C), "ss_warm_prefix");
+                asm.label("ss_lookup");
+            } else {
+                asm.jr(Some(Cond::NZ), "ss_warm_prefix");
+            }
+            asm.call("hop_first_token");
+            asm.jr(None, "ss_warm_ui");
+            asm.label("ss_warm_prefix");
+        }
         asm.call("hop_prefill_token");
     } else {
         asm.call("advance_state");
@@ -2876,11 +3001,18 @@ fn build_state_subword_shell_rom_impl(
     asm.label("subword_forward_pass");
     emit_state_forward_body(&mut asm, &plan);
     asm.i(Instr::Ret { cond: None });
+    if let Some(table) = &first {
+        table.emit(
+            &mut asm,
+            (ui_bank + extra_banks) as u16,
+            plan.layout.hopfield.expect("first write requires Hopfield"),
+            sh,
+        );
+    }
     oracle::emit_oracle_tick(
         &mut asm,
         &sh,
         &oracle::OracleWram::at(&sh),
-        oracle_cfg,
         sh.tfull,
         tw.token_len,
     );
@@ -2897,6 +3029,9 @@ fn build_state_subword_shell_rom_impl(
     extra_payloads.push(ui_bytes);
     extra_payloads.push(tokenizer_bytes);
     extra_payloads.extend(id_bytes_banks);
+    if let Some(table) = first {
+        extra_payloads.extend(table.build(model, learned));
+    }
     let (rom, rom_size, table_bytes) =
         assemble_state_rom("GBFSUBSHELL", driver, &plan, model, &extra_payloads)?;
     let (head_tiles, generated_head_tiles) = plan
@@ -2917,6 +3052,7 @@ fn build_state_subword_shell_rom_impl(
         forward_pass_pc: labels["subword_forward_pass"],
         n_gen_tokens,
         rng_seed,
+        prompt_experiment,
         prompt_bytes_addr: sh.prompt,
         prompt_byte_len_addr: sh.plen,
         prompt_ids_addr: tw.token_base,
@@ -3737,6 +3873,9 @@ mod tests {
             ))
             .expect("hopfield attaches");
         let lowered = IntStateLoweredModel::lower(&ck).expect("champion lowers");
+        use crate::asm_impl_state::FirstWrite;
+        assert_eq!(FirstWrite::plan(&lowered, 507).unwrap().banks, 5);
+        assert!(FirstWrite::plan(&lowered, 508).is_none());
         let cfg = crate::decode::SamplerConfig::new(8, 2253).expect("sampler");
         let (id_bytes, merges) = synthetic_subword_tables();
         let font = vec![0u8; SUBWORD_FONT_BYTES];

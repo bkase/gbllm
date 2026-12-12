@@ -1,0 +1,6749 @@
+{
+  "baseline_commit": "9d8a338",
+  "source_student": "79f91f84d4ea993bb9a3b7a4ef4a1b82a7d665fb0c0faa2e383d1812fcecde12",
+  "source_table": "1707ab6105bd04111a5459c5f214aab955e27db991bb04cc22d40763f516b1ac",
+  "teacher_config": "38d522d95f977be39a22b28ac7022c48c63f8b77b589c3d6b0387f87661bdaf0",
+  "teacher": "ee5d3d3388709b5982e67235453045d00b30c85acf6153b0a7e98a8773705714",
+  "tokenizer": "ab60b5dcbc800b5c91510e6e9dee4388557aacf3f2102c441b4cb19b76d3a520",
+  "train": "6042f307f8f671a5ee32012a3161dff64223bdd28c1c35d4ba275450fe1b5b25",
+  "selection_lanes": [
+    8,
+    15
+  ],
+  "evaluation_lanes": [
+    16,
+    63
+  ],
+  "m_cycles_per_second": 1048576,
+  "main_prompt_count": 5,
+  "steady_intervals_per_prompt": 23,
+  "recommended": "memory",
+  "modes": {
+    "before": {
+      "device": {
+        "rom_sha256": "afd2e6ea97df0c5f578224973de3986e0ecbfb4d9a1b653c8d709f8a2ed48177",
+        "mean_prefill_s": 8.244195175170898,
+        "mean_start_to_first_s": 8.7772,
+        "mean_steady_s": 7.647,
+        "stress_18_prefill_s": 8.997334480285645,
+        "mean_12_prefill_s": 8.268988847732544,
+        "mean_12_steady_s": 7.652666666666667,
+        "prompts": {
+          "Deep in the forest": {
+            "prefill_m_cycles": [
+              573780,
+              52672,
+              52664,
+              52673,
+              52687,
+              7917756
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.64,
+            "device_ids": [
+              44,
+              258,
+              555,
+              798,
+              580,
+              545,
+              263,
+              392,
+              401,
+              46,
+              545,
+              316,
+              539,
+              607,
+              372,
+              356,
+              564,
+              334,
+              293,
+              412,
+              115,
+              46,
+              357,
+              364
+            ],
+            "text": ", a small creature named Leo wandered. Leo was known for his magical gems. He had",
+            "vram_sha256": "9e006958bac95b33171de5449ba1f513ebb779efb8937b31da2e141cd0c42f47"
+          },
+          "The ancient dragon": {
+            "prefill_m_cycles": [
+              567337,
+              52669,
+              52669,
+              52690,
+              7900209
+            ],
+            "start_to_first_s": 8.807,
+            "steady_s": 7.635,
+            "device_ids": [
+              796,
+              994,
+              44,
+              280,
+              669,
+              350,
+              258,
+              755,
+              713,
+              801,
+              46,
+              354,
+              683,
+              615,
+              299,
+              385,
+              340,
+              118,
+              291,
+              44,
+              280,
+              669,
+              350,
+              258
+            ],
+            "text": " appeared, and Samuel felt a warm glow inside. They shared stories of their lives, and Samuel felt a",
+            "vram_sha256": "a8e292783c7a6b417ab5bb61f4385857b1ec52bc6469ceee36507b852589d47f"
+          },
+          "The wizard cast": {
+            "prefill_m_cycles": [
+              567273,
+              52665,
+              52670,
+              52668,
+              52687,
+              7917771
+            ],
+            "start_to_first_s": 8.757,
+            "steady_s": 7.658,
+            "device_ids": [
+              258,
+              375,
+              710,
+              44,
+              261,
+              263,
+              546,
+              468,
+              105,
+              283,
+              44,
+              646,
+              316,
+              539,
+              607,
+              372,
+              356,
+              271,
+              524,
+              629,
+              46,
+              309,
+              667,
+              884
+            ],
+            "text": " a spell, the wizardian, who was known for his courage. \"You must",
+            "vram_sha256": "dd896ec6d0b85322ec64247e3cbf895668d5c2c3f0714572b5d010d0249b4b95"
+          },
+          "The robot opened": {
+            "prefill_m_cycles": [
+              576073,
+              52687,
+              7847536
+            ],
+            "start_to_first_s": 8.573,
+            "steady_s": 7.64,
+            "device_ids": [
+              641,
+              559,
+              280,
+              584,
+              46,
+              309,
+              667,
+              839,
+              419,
+              261,
+              564,
+              299,
+              626,
+              46,
+              294,
+              65,
+              266,
+              462,
+              108,
+              118,
+              272,
+              261,
+              337,
+              308
+            ],
+            "text": " its eyes and smiled. \"You have found the magic of dreams.\n\nAnd solving the rid",
+            "vram_sha256": "a878c7b7394531a7cd0336dff72c292c45d84be99cbd7071a9cb9248f52a4d40"
+          },
+          "A spaceship landed": {
+            "prefill_m_cycles": [
+              577476,
+              52674,
+              52663,
+              52669,
+              52669,
+              52689,
+              7882650
+            ],
+            "start_to_first_s": 8.925,
+            "steady_s": 7.662,
+            "device_ids": [
+              298,
+              258,
+              275,
+              277,
+              752,
+              44,
+              293,
+              265,
+              286,
+              1023,
+              46,
+              423,
+              364,
+              652,
+              559,
+              280,
+              258,
+              293,
+              360,
+              323,
+              380,
+              666,
+              46,
+              309
+            ],
+            "text": " in a large, green alien. It had big eyes and a gentle smile. \"",
+            "vram_sha256": "7d38e3e90c06cccb7033533828683ed98e771fd59c422bb977dc7964d26ffa1e"
+          },
+          "Q": {
+            "prefill_m_cycles": [
+              8331838
+            ],
+            "start_to_first_s": 8.071,
+            "steady_s": 7.611,
+            "device_ids": [
+              117,
+              101,
+              261,
+              964,
+              44,
+              258,
+              388,
+              791,
+              476,
+              580,
+              863,
+              856,
+              382,
+              258,
+              274,
+              353,
+              44,
+              463,
+              497,
+              465,
+              261,
+              601,
+              46,
+              367
+            ],
+            "text": "ue the storm, a young girl named Lily sat on a hill, looking at the stars. She",
+            "vram_sha256": "8c61fa1b0c84c55e91a429174243d990b353e3aa7f327edce0d4f78a41891087"
+          },
+          "ABCDEFGHIJKLMNOPQR": {
+            "prefill_m_cycles": [
+              568584,
+              52670,
+              52664,
+              52666,
+              52672,
+              52666,
+              52666,
+              52672,
+              52679,
+              52670,
+              52663,
+              52667,
+              52674,
+              52668,
+              52666,
+              52666,
+              52692,
+              8023084
+            ],
+            "start_to_first_s": 10.063,
+            "steady_s": 7.739,
+            "device_ids": [
+              101,
+              110,
+              454,
+              261,
+              337,
+              829,
+              98,
+              276,
+              115,
+              922,
+              260,
+              298,
+              261,
+              292,
+              660,
+              46,
+              289,
+              807,
+              316,
+              271,
+              323,
+              277,
+              44,
+              280
+            ],
+            "text": "en,\" the rabbits gathered in the pond. The water was clear, and",
+            "vram_sha256": "efae7a1393801bc096be16c6922fe7cada866c7e59b1043dcda453e9e8f73b27"
+          },
+          "Mia held a key": {
+            "prefill_m_cycles": [
+              574508,
+              52665,
+              52671,
+              52661,
+              52693,
+              7935337
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.691,
+            "device_ids": [
+              46,
+              309,
+              73,
+              687,
+              506,
+              326,
+              377,
+              312,
+              405,
+              44,
+              589,
+              258,
+              337,
+              517,
+              104,
+              299,
+              769,
+              46,
+              367,
+              909,
+              643,
+              261,
+              979,
+              44
+            ],
+            "text": ". \"I will find it!\" she said, feeling a rush of hope. She searched the room,",
+            "vram_sha256": "015665681e1eb5fd6aaa8b55c146df79caf3dd2db559761255b84d5936bd8d01"
+          },
+          "Leo found a map": {
+            "prefill_m_cycles": [
+              573224,
+              52668,
+              52664,
+              52689,
+              8075764
+            ],
+            "start_to_first_s": 8.858,
+            "steady_s": 7.645,
+            "device_ids": [
+              343,
+              275,
+              260,
+              278,
+              258,
+              737,
+              490,
+              46,
+              289,
+              739,
+              364,
+              258,
+              739,
+              343,
+              935,
+              895,
+              258,
+              490,
+              737,
+              298,
+              261,
+              806,
+              46,
+              294
+            ],
+            "text": " that led to a hidden treasure. The map had a map that promised a treasure hidden in the forest.\n\n",
+            "vram_sha256": "d4026a51b4c12f04f127a12a04b20d8ca8a409ab035d32781812dc212cbc7ca6"
+          },
+          "The alien said": {
+            "prefill_m_cycles": [
+              563833,
+              52682,
+              7812445
+            ],
+            "start_to_first_s": 8.406,
+            "steady_s": 7.643,
+            "device_ids": [
+              44,
+              309,
+              73,
+              102,
+              388,
+              516,
+              508,
+              587,
+              44,
+              332,
+              687,
+              542,
+              302,
+              499,
+              294,
+              284,
+              1023,
+              757,
+              261,
+              1023,
+              728,
+              44,
+              589,
+              261
+            ],
+            "text": ", \"If you can help me, I will grow.\"\n\nThe alien took the alien home, feeling the",
+            "vram_sha256": "190145f67024197ad0e9ed5d59be0562d03c06393f7977bfb7be5e8be0f06638"
+          },
+          "In a magic garden": {
+            "prefill_m_cycles": [
+              579601,
+              52667,
+              52689,
+              7847539
+            ],
+            "start_to_first_s": 8.64,
+            "steady_s": 7.625,
+            "device_ids": [
+              44,
+              831,
+              789,
+              111,
+              313,
+              260,
+              46,
+              289,
+              831,
+              259,
+              527,
+              260,
+              44,
+              280,
+              261,
+              831,
+              789,
+              111,
+              313,
+              260,
+              46,
+              289,
+              831,
+              259
+            ],
+            "text": ", flowers bloomed. The flowers swayed, and the flowers bloomed. The flowers s",
+            "vram_sha256": "77fcfa88ddce82a0fe583d7543e46185047c054888ab548b59159cb21bc0b95e"
+          },
+          "A robot named Kim": {
+            "prefill_m_cycles": [
+              563836,
+              52674,
+              52685,
+              7900211
+            ],
+            "start_to_first_s": 8.724,
+            "steady_s": 7.643,
+            "device_ids": [
+              316,
+              671,
+              272,
+              333,
+              310,
+              485,
+              46,
+              640,
+              316,
+              671,
+              272,
+              258,
+              293,
+              540,
+              333,
+              310,
+              969,
+              408,
+              46,
+              354,
+              491,
+              671,
+              272,
+              293
+            ],
+            "text": " was playing with her friends. Kim was playing a game with her robot friend. They were playing g",
+            "vram_sha256": "1fc7a03c6e61b6a836e2282f33c8e260e9396d0ccace9d03ccc4540256b37590"
+          }
+        }
+      },
+      "integer": {
+        "manifest": "3a956c6eab05fc481b83f7ee5c6e3ef43d68750f375f227d6444f112cf96bd40",
+        "table": "1707ab6105bd04111a5459c5f214aab955e27db991bb04cc22d40763f516b1ac",
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 2.0383360355866023,
+            "top1": 0.5048336966174215
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.508941000056978,
+            "top1": 0.23976749818357956
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.3727494565112104,
+            "top1": 0.44308549285541293
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.9714533514016812,
+            "top1": 0.5171833373698232
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.7818903618285225,
+            "top1": 0.4
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.7956085853849446,
+            "top1": 0.45161290322580644
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.1423453090239177,
+            "top1": 0.4815673828125
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.4780590486295204,
+            "top1": 0.4205729166666667
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.3488639051075917,
+            "top1": 0.4405924479166667
+          },
+          "later": {
+            "count": 18432,
+            "ce": 2.073505776996026,
+            "top1": 0.4952256944444444
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.588582469297475,
+            "top1": 0.42105263157894735
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.5675507547732974,
+            "top1": 0.35714285714285715
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0451506667632575,
+            "top1": 0.50439453125
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.2945613588511695,
+            "top1": 0.4654947916666667
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.1701143739868667,
+            "top1": 0.47705078125
+          },
+          "later": {
+            "count": 18432,
+            "ce": 2.0034960976887204,
+            "top1": 0.5135091145833334
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 3.1833520440279313,
+            "top1": 0.24528301886792453
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 3.2038148605766206,
+            "top1": 0.25
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.7558075888618612,
+            "top1": 0.5612996419270834
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.1212834302112773,
+            "top1": 0.3057288712422008
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.027209164574742317,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.04048658907413483,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 5,
+            "best_token": 2,
+            "mean_probability": 0.09663206338882446,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Kim",
+              "Lily",
+              "Alex",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 6,
+            "best_token": 0,
+            "mean_probability": 0.024587485939264297,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Rita",
+              "Lily",
+              "Kim",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.0815477967262268,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.005384223535656929,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.019224092364311218,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Alex",
+              "Alex",
+              "Leo",
+              "Lily",
+              "Alex",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.0016735721146687865,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Leo",
+              "Kim",
+              "Alice",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 9,
+            "best_token": 4,
+            "mean_probability": 0.2741389870643616,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.05139109864830971,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 68,
+        "best_token": 6,
+        "mean_probability": 0.06222750734305009
+      }
+    },
+    "exact": {
+      "integer": {
+        "manifest": "3a956c6eab05fc481b83f7ee5c6e3ef43d68750f375f227d6444f112cf96bd40",
+        "table": null,
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 2.0269532248195756,
+            "top1": 0.5071344958424154,
+            "delta_ce_ci95": [
+              -0.013499914136011412,
+              -0.009347724923780937
+            ],
+            "lower_ce_lanes": 44
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.408396475041489,
+            "top1": 0.26035359651247275,
+            "delta_ce_ci95": [
+              -0.11992122737555568,
+              -0.07880912524379555
+            ],
+            "lower_ce_lanes": 43
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.329362280576692,
+            "top1": 0.4527125211915718,
+            "delta_ce_ci95": [
+              -0.05053378052980031,
+              -0.036289425367881156
+            ],
+            "lower_ce_lanes": 46
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.9664714136681523,
+            "top1": 0.5180188907725841,
+            "delta_ce_ci95": [
+              -0.006809785703287556,
+              -0.003256277948391755
+            ],
+            "lower_ce_lanes": 41
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.6464210655126306,
+            "top1": 0.4222222222222222,
+            "delta_ce_ci95": [
+              -0.32916313993399043,
+              0.07033764503110423
+            ],
+            "lower_ce_lanes": 13
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.5869731901874466,
+            "top1": 0.4838709677419355,
+            "delta_ce_ci95": [
+              -0.503247749027602,
+              0.10672655364400455
+            ],
+            "lower_ce_lanes": 12
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.135864797733493,
+            "top1": 0.4839680989583333,
+            "delta_ce_ci95": [
+              -0.011242173036344743,
+              -0.0019677770046037015
+            ],
+            "lower_ce_lanes": 31
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.43949866787073,
+            "top1": 0.4329427083333333,
+            "delta_ce_ci95": [
+              -0.06937904240534938,
+              -0.008170443476541006
+            ],
+            "lower_ce_lanes": 28
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.3388968169769764,
+            "top1": 0.4446614583333333,
+            "delta_ce_ci95": [
+              -0.022333158757699055,
+              0.002305353919134889
+            ],
+            "lower_ce_lanes": 30
+          },
+          "later": {
+            "count": 18432,
+            "ce": 2.0681874579856654,
+            "top1": 0.4970703125,
+            "delta_ce_ci95": [
+              -0.010864840987664638,
+              -0.0005266324607202078
+            ],
+            "lower_ce_lanes": 26
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.4310962348245084,
+            "top1": 0.5789473684210527,
+            "delta_ce_ci95": [
+              -0.39991128328523096,
+              0.049216126155529526
+            ],
+            "lower_ce_lanes": 10
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.3368629177566618,
+            "top1": 0.5714285714285714,
+            "delta_ce_ci95": [
+              -0.5595655400934629,
+              0.05018786768613836
+            ],
+            "lower_ce_lanes": 8
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 2.018525330781201,
+            "top1": 0.5069173177083334,
+            "delta_ce_ci95": [
+              -0.03276345789522308,
+              -0.02132744419531004
+            ],
+            "lower_ce_lanes": 45
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.176548488309534,
+            "top1": 0.46484375,
+            "delta_ce_ci95": [
+              -0.1512082250536548,
+              -0.08897805541105373
+            ],
+            "lower_ce_lanes": 42
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.1085268489957953,
+            "top1": 0.4853515625,
+            "delta_ce_ci95": [
+              -0.0794556439972126,
+              -0.0469065616174516
+            ],
+            "lower_ce_lanes": 43
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.98852482470967,
+            "top1": 0.5141059027777778,
+            "delta_ce_ci95": [
+              -0.019854470661671567,
+              -0.01031805855206034
+            ],
+            "lower_ce_lanes": 41
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 2.7202419301248946,
+            "top1": 0.41509433962264153,
+            "delta_ce_ci95": [
+              -0.7593255793457089,
+              -0.21769951261609566
+            ],
+            "lower_ce_lanes": 29
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 2.7304324014828754,
+            "top1": 0.4230769230769231,
+            "delta_ce_ci95": [
+              -0.7726809835514045,
+              -0.22371171681706725
+            ],
+            "lower_ce_lanes": 29
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.7558075888618612,
+            "top1": 0.5612996419270834,
+            "delta_ce_ci95": [
+              0.0,
+              0.0
+            ],
+            "lower_ce_lanes": 0
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.1212834302112773,
+            "top1": 0.3057288712422008,
+            "delta_ce_ci95": [
+              0.0,
+              0.0
+            ],
+            "lower_ce_lanes": 0
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 6,
+            "best_token": 0,
+            "mean_probability": 0.01580028422176838,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Rita",
+              "Lily",
+              "Kim",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.019358506426215172,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 9,
+            "best_token": 7,
+            "mean_probability": 0.21900075674057007,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 8,
+            "best_token": 1,
+            "mean_probability": 0.062397852540016174,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Kim",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.06321635842323303,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Samuel",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 3,
+            "best_token": 0,
+            "mean_probability": 0.0072986166924238205,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Mia",
+              "Alex",
+              "Kim",
+              "Mia",
+              "Mia",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.02142741158604622,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Leo",
+              "Mia",
+              "Alex",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.0015901909209787846,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Leo",
+              "Kim",
+              "Samuel",
+              "Maria",
+              "Kim",
+              "Alice",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 8,
+            "best_token": 3,
+            "mean_probability": 0.26874327659606934,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Samuel",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 6,
+            "best_token": 2,
+            "mean_probability": 0.12136152386665344,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Lily",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 65,
+        "best_token": 13,
+        "mean_probability": 0.08001947780139744
+      }
+    },
+    "joint": {
+      "recipe": {
+        "steps": 800,
+        "interval": 100,
+        "lr": 2.4e-05,
+        "seed": 73,
+        "recall_weight": 1.0,
+        "short_control": true,
+        "openings": false,
+        "carry": false,
+        "freeze_projections": false,
+        "prompt_recall": false
+      },
+      "selected": 800,
+      "curve": [
+        {
+          "short": {
+            "first": 2.4532289505004883,
+            "first4": 2.3904359340667725,
+            "all": 2.127678871154785
+          },
+          "long": {
+            "first": 2.249159336090088,
+            "first4": 2.14727520942688,
+            "all": 2.04606032371521
+          },
+          "control": {
+            "first": 4.362881660461426,
+            "first4": 3.320737361907959,
+            "all": 1.8765318393707275
+          },
+          "score": 2.177862584590912,
+          "step": 0
+        },
+        {
+          "short": {
+            "first": 2.31533145904541,
+            "first4": 2.264930248260498,
+            "all": 2.052159070968628
+          },
+          "long": {
+            "first": 2.1673030853271484,
+            "first4": 2.0808606147766113,
+            "all": 1.9916484355926514
+          },
+          "control": {
+            "first": 4.5534234046936035,
+            "first4": 3.2522525787353516,
+            "all": 1.9121043682098389
+          },
+          "score": 2.097399592399597,
+          "step": 100
+        },
+        {
+          "short": {
+            "first": 2.306635618209839,
+            "first4": 2.2536661624908447,
+            "all": 2.0327227115631104
+          },
+          "long": {
+            "first": 2.153592586517334,
+            "first4": 2.0725138187408447,
+            "all": 1.976215124130249
+          },
+          "control": {
+            "first": 4.446874141693115,
+            "first4": 3.2126262187957764,
+            "all": 1.8995221853256226
+          },
+          "score": 2.083779454231262,
+          "step": 200
+        },
+        {
+          "short": {
+            "first": 2.2996323108673096,
+            "first4": 2.2378742694854736,
+            "all": 2.0273613929748535
+          },
+          "long": {
+            "first": 2.1780481338500977,
+            "first4": 2.0619373321533203,
+            "all": 1.9762426614761353
+          },
+          "control": {
+            "first": 4.454798221588135,
+            "first4": 3.179565906524658,
+            "all": 1.8915379047393799
+          },
+          "score": 2.0758539140224457,
+          "step": 300
+        },
+        {
+          "short": {
+            "first": 2.276296377182007,
+            "first4": 2.226583957672119,
+            "all": 2.015307903289795
+          },
+          "long": {
+            "first": 2.150830030441284,
+            "first4": 2.048750400543213,
+            "all": 1.9695534706115723
+          },
+          "control": {
+            "first": 4.423629283905029,
+            "first4": 3.179931879043579,
+            "all": 1.880068063735962
+          },
+          "score": 2.065048933029175,
+          "step": 400
+        },
+        {
+          "short": {
+            "first": 2.2753520011901855,
+            "first4": 2.2208406925201416,
+            "all": 2.004415273666382
+          },
+          "long": {
+            "first": 2.156501293182373,
+            "first4": 2.05743145942688,
+            "all": 1.9668118953704834
+          },
+          "control": {
+            "first": 4.436500549316406,
+            "first4": 3.1563687324523926,
+            "all": 1.8774300813674927
+          },
+          "score": 2.0623748302459717,
+          "step": 500
+        },
+        {
+          "short": {
+            "first": 2.2771499156951904,
+            "first4": 2.2151482105255127,
+            "all": 1.9998619556427002
+          },
+          "long": {
+            "first": 2.1438443660736084,
+            "first4": 2.041043519973755,
+            "all": 1.955047369003296
+          },
+          "control": {
+            "first": 4.3221964836120605,
+            "first4": 3.147188186645508,
+            "all": 1.867632269859314
+          },
+          "score": 2.052775263786316,
+          "step": 600
+        },
+        {
+          "short": {
+            "first": 2.2733118534088135,
+            "first4": 2.213003635406494,
+            "all": 1.9991114139556885
+          },
+          "long": {
+            "first": 2.126673936843872,
+            "first4": 2.0288610458374023,
+            "all": 1.9483962059020996
+          },
+          "control": {
+            "first": 4.37661075592041,
+            "first4": 3.128539562225342,
+            "all": 1.8622593879699707
+          },
+          "score": 2.047343075275421,
+          "step": 700
+        },
+        {
+          "short": {
+            "first": 2.2473535537719727,
+            "first4": 2.1948201656341553,
+            "all": 1.9971762895584106
+          },
+          "long": {
+            "first": 2.1288130283355713,
+            "first4": 2.0327343940734863,
+            "all": 1.9476836919784546
+          },
+          "control": {
+            "first": 4.322397708892822,
+            "first4": 3.1226277351379395,
+            "all": 1.8653165102005005
+          },
+          "score": 2.0431036353111267,
+          "step": 800
+        }
+      ],
+      "original_flags": {
+        "steps": 800,
+        "interval": 100,
+        "lr": 2.4e-05,
+        "seed": 73
+      },
+      "device": {
+        "rom_sha256": "867a0c36a1c6edcae4ad33625d338783e2a18e381fb195a2376fad9638214644",
+        "mean_prefill_s": 8.217411994934082,
+        "mean_start_to_first_s": 8.7506,
+        "mean_steady_s": 7.6484,
+        "stress_18_prefill_s": 8.963846206665039,
+        "mean_12_prefill_s": 8.2466672261556,
+        "mean_12_steady_s": 7.65375,
+        "prompts": {
+          "Deep in the forest": {
+            "prefill_m_cycles": [
+              573784,
+              52667,
+              52668,
+              52668,
+              52685,
+              7865093
+            ],
+            "start_to_first_s": 8.774,
+            "steady_s": 7.68,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              543,
+              419,
+              258,
+              555,
+              835,
+              46,
+              289,
+              835,
+              316,
+              555,
+              280,
+              487,
+              897,
+              333,
+              417,
+              262,
+              291,
+              46,
+              367,
+              861
+            ],
+            "text": ", a girl named Mia found a small door. The door was small and covered with vines. She opened",
+            "vram_sha256": "a9c8da51d2769f6fb872dd6226aaa52f80af8737b14f834fb2e6cb97fdb3e2fb"
+          },
+          "The ancient dragon": {
+            "prefill_m_cycles": [
+              567339,
+              52668,
+              52669,
+              52691,
+              7865088
+            ],
+            "start_to_first_s": 8.774,
+            "steady_s": 7.619,
+            "device_ids": [
+              316,
+              394,
+              258,
+              285,
+              301,
+              317,
+              270,
+              59,
+              326,
+              316,
+              563,
+              46,
+              423,
+              316,
+              258,
+              408,
+              44,
+              362,
+              326,
+              316,
+              258,
+              259,
+              121,
+              109
+            ],
+            "text": " was not a monster; it was lost. It was a friend, but it was a sym",
+            "vram_sha256": "c2e42bef5f4d767300fafbe6924e364a2505fd7a5ca64779c831c239da2acc3d"
+          },
+          "The wizard cast": {
+            "prefill_m_cycles": [
+              567267,
+              52670,
+              52669,
+              52670,
+              52683,
+              7900231
+            ],
+            "start_to_first_s": 8.741,
+            "steady_s": 7.662,
+            "device_ids": [
+              258,
+              375,
+              710,
+              343,
+              430,
+              542,
+              386,
+              554,
+              946,
+              46,
+              309,
+              73,
+              515,
+              278,
+              329,
+              261,
+              721,
+              317,
+              920,
+              377,
+              269,
+              649,
+              108,
+              496
+            ],
+            "text": " a spell that could grant wishes. \"I want to be the most beautiful!\" he declared",
+            "vram_sha256": "f8bc28156b48164b6b5c0f803e91ba987cfc30383e3b825524f36d73e98d71d6"
+          },
+          "The robot opened": {
+            "prefill_m_cycles": [
+              576075,
+              52684,
+              7847556
+            ],
+            "start_to_first_s": 8.573,
+            "steady_s": 7.614,
+            "device_ids": [
+              641,
+              559,
+              280,
+              584,
+              46,
+              309,
+              667,
+              839,
+              258,
+              846,
+              402,
+              46,
+              32,
+              667,
+              516,
+              329,
+              905,
+              408,
+              377,
+              294,
+              284,
+              476,
+              350,
+              755
+            ],
+            "text": " its eyes and smiled. \"You have a kind heart. You can be your friend!\"\n\nThe girl felt warm",
+            "vram_sha256": "5cac92a633cd30ee24e6cdf3eb4fe8db9b121a2e845ada19404306b729c7e973"
+          },
+          "A spaceship landed": {
+            "prefill_m_cycles": [
+              577476,
+              52673,
+              52665,
+              52671,
+              52667,
+              52691,
+              7847537
+            ],
+            "start_to_first_s": 8.891,
+            "steady_s": 7.667,
+            "device_ids": [
+              298,
+              261,
+              653,
+              46,
+              289,
+              271,
+              759,
+              316,
+              724,
+              989,
+              260,
+              46,
+              309,
+              654,
+              502,
+              388,
+              296,
+              814,
+              455,
+              801,
+              436,
+              592,
+              598,
+              46
+            ],
+            "text": " in the sky. The crew was amazed. \"What do you think is inside?\" one asked.",
+            "vram_sha256": "cc2e3dc3c67684e6b2430c3c224d0b5a2f8523ac39db418ba6827b7faf33f5a1"
+          },
+          "Q": {
+            "prefill_m_cycles": [
+              8349392
+            ],
+            "start_to_first_s": 8.088,
+            "steady_s": 7.629,
+            "device_ids": [
+              117,
+              105,
+              311,
+              335,
+              44,
+              258,
+              501,
+              580,
+              669,
+              419,
+              427,
+              551,
+              739,
+              298,
+              356,
+              465,
+              116,
+              336,
+              46,
+              423,
+              316,
+              281,
+              395,
+              121
+            ],
+            "text": "uietly, a boy named Samuel found an old map in his attic. It was dusty",
+            "vram_sha256": "13021561709eb6ee497f9d15053aa758e9cf59a1c129da02ff3a6094496a5e75"
+          },
+          "ABCDEFGHIJKLMNOPQR": {
+            "prefill_m_cycles": [
+              568584,
+              52671,
+              52668,
+              52666,
+              52670,
+              52667,
+              52663,
+              52673,
+              52676,
+              52666,
+              52668,
+              52670,
+              52668,
+              52666,
+              52672,
+              52665,
+              52686,
+              7987975
+            ],
+            "start_to_first_s": 10.03,
+            "steady_s": 7.766,
+            "device_ids": [
+              101,
+              441,
+              261,
+              32,
+              260,
+              289,
+              328,
+              116,
+              277,
+              299,
+              535,
+              623,
+              454,
+              261,
+              337,
+              829,
+              98,
+              276,
+              405,
+              46,
+              309,
+              73,
+              116,
+              455
+            ],
+            "text": "each the ed The Star of Time,\" the rabbit said. \"It is",
+            "vram_sha256": "a25ec41d6eac5021a063a5988b76c94ab409f5c3ab3dba28ea10e2f60699d085"
+          },
+          "Mia held a key": {
+            "prefill_m_cycles": [
+              574506,
+              52670,
+              52663,
+              52669,
+              52685,
+              7847556
+            ],
+            "start_to_first_s": 8.741,
+            "steady_s": 7.629,
+            "device_ids": [
+              278,
+              261,
+              490,
+              46,
+              367,
+              509,
+              299,
+              310,
+              485,
+              280,
+              264,
+              324,
+              634,
+              46,
+              289,
+              490,
+              316,
+              394,
+              904,
+              44,
+              362,
+              261,
+              511,
+              299
+            ],
+            "text": " to the treasure. She thought of her friends and family. The treasure was not gold, but the joy of",
+            "vram_sha256": "098d56e50197ef833ad69d582766ae80ff82eb25f2d6e6ce51d9abed2f952ef1"
+          },
+          "Leo found a map": {
+            "prefill_m_cycles": [
+              573222,
+              52670,
+              52662,
+              52690,
+              7865101
+            ],
+            "start_to_first_s": 8.657,
+            "steady_s": 7.648,
+            "device_ids": [
+              343,
+              275,
+              260,
+              278,
+              258,
+              737,
+              490,
+              46,
+              289,
+              739,
+              316,
+              737,
+              298,
+              258,
+              555,
+              834,
+              46,
+              309,
+              1001,
+              884,
+              329,
+              326,
+              377,
+              269
+            ],
+            "text": " that led to a hidden treasure. The map was hidden in a small cave. \"This must be it!\" he",
+            "vram_sha256": "deb37afef8ec7ed2992658872a9123435af7b8b0d27c698bfc83b6db0a74751b"
+          },
+          "The alien said": {
+            "prefill_m_cycles": [
+              563827,
+              52691,
+              7812428
+            ],
+            "start_to_first_s": 8.406,
+            "steady_s": 7.642,
+            "device_ids": [
+              44,
+              309,
+              73,
+              724,
+              261,
+              32,
+              68,
+              443,
+              426,
+              101,
+              97,
+              338,
+              46,
+              332,
+              687,
+              322,
+              302,
+              388,
+              1010,
+              447,
+              377,
+              294,
+              284,
+              121
+            ],
+            "text": ", \"I am the Dream Weaver. I will show you wonders!\"\n\nThey",
+            "vram_sha256": "1bc11a1670b97bffafe3fe540e7125452da92bd17f5428c5870ccd869059566d"
+          },
+          "In a magic garden": {
+            "prefill_m_cycles": [
+              579599,
+              52673,
+              52687,
+              8005544
+            ],
+            "start_to_first_s": 8.791,
+            "steady_s": 7.651,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              997,
+              419,
+              258,
+              726,
+              121,
+              892,
+              46,
+              571,
+              261,
+              271,
+              360,
+              270,
+              316,
+              258,
+              555,
+              44,
+              713,
+              272,
+              892,
+              46
+            ],
+            "text": ", a girl named Alice found a shiny stone. In the center was a small, glowing stone.",
+            "vram_sha256": "bff8c78f94f80175a5a64799568396c6efb15e47a63a6eccbcc2109589e821fb"
+          },
+          "A robot named Kim": {
+            "prefill_m_cycles": [
+              563836,
+              52672,
+              52687,
+              7917779
+            ],
+            "start_to_first_s": 8.741,
+            "steady_s": 7.638,
+            "device_ids": [
+              340,
+              475,
+              298,
+              258,
+              555,
+              278,
+              619,
+              46,
+              708,
+              450,
+              44,
+              312,
+              419,
+              258,
+              726,
+              121,
+              879,
+              311,
+              298,
+              310,
+              519,
+              121,
+              468,
+              46
+            ],
+            "text": " lived in a small town. One day, she found a shiny rocket in her backyard.",
+            "vram_sha256": "6bad0f32ef8331d151097297acf97a40da4d6cd101312ee897ced725edcc34bb"
+          }
+        }
+      },
+      "integer": {
+        "manifest": "4bc80380a376eed08dba0698fe2ab62b0f35f10ead3f6d2da6cdf3f30879ee33",
+        "table": "537b6ad0473a3a11800249509002205a647c5a2bbaa4aec74da4512aa39b4138",
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 1.914009239608827,
+            "top1": 0.5279930572374263,
+            "delta_ce_ci95": [
+              -0.1285872914743746,
+              -0.11980677282256384
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.229047368465847,
+            "top1": 0.27343182368612257,
+            "delta_ce_ci95": [
+              -0.31296506192021867,
+              -0.245801307019785
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.171875840594088,
+            "top1": 0.4764470816178251,
+            "delta_ce_ci95": [
+              -0.21534379975127033,
+              -0.18578339775532074
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.862435919411774,
+            "top1": 0.5383022523613465,
+            "delta_ce_ci95": [
+              -0.11386200399870221,
+              -0.10383747453862995
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.7666504337116042,
+            "top1": 0.37777777777777777,
+            "delta_ce_ci95": [
+              -0.23572755053755526,
+              0.16930028954126705
+            ],
+            "lower_ce_lanes": 11
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.841465228083243,
+            "top1": 0.3870967741935484,
+            "delta_ce_ci95": [
+              -0.22653005115269445,
+              0.26376751078322325
+            ],
+            "lower_ce_lanes": 10
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0031383507507425,
+            "top1": 0.5089111328125,
+            "delta_ce_ci95": [
+              -0.1494754548106599,
+              -0.12933117339785036
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.281228631430976,
+            "top1": 0.4524739583333333,
+            "delta_ce_ci95": [
+              -0.24263064139995713,
+              -0.15267546817621322
+            ],
+            "lower_ce_lanes": 44
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.1695048782695605,
+            "top1": 0.4778645833333333,
+            "delta_ce_ci95": [
+              -0.20071644930635232,
+              -0.15703874779027757
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.9476828415778036,
+            "top1": 0.5192599826388888,
+            "delta_ce_ci95": [
+              -0.13706884565706334,
+              -0.11451867945947271
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.7262184202278914,
+            "top1": 0.42105263157894735,
+            "delta_ce_ci95": [
+              -0.3015604313041697,
+              0.6312787444524778
+            ],
+            "lower_ce_lanes": 9
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.748244854754635,
+            "top1": 0.35714285714285715,
+            "delta_ce_ci95": [
+              -0.4367081695655361,
+              0.8484847310914961
+            ],
+            "lower_ce_lanes": 6
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 1.9450022944209513,
+            "top1": 0.5182291666666666,
+            "delta_ce_ci95": [
+              -0.11094386184126294,
+              -0.08928907625142657
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.156719419018376,
+            "top1": 0.4720052083333333,
+            "delta_ce_ci95": [
+              -0.17784039347302724,
+              -0.10048487000024264
+            ],
+            "lower_ce_lanes": 41
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.050272956617809,
+            "top1": 0.4967447916666667,
+            "delta_ce_ci95": [
+              -0.14084387383382974,
+              -0.10049468335683283
+            ],
+            "lower_ce_lanes": 47
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.9099120736886652,
+            "top1": 0.525390625,
+            "delta_ce_ci95": [
+              -0.10527758113641236,
+              -0.0819352045130012
+            ],
+            "lower_ce_lanes": 47
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 3.1967518844132154,
+            "top1": 0.33962264150943394,
+            "delta_ce_ci95": [
+              -0.2805514422165496,
+              0.311746774893254
+            ],
+            "lower_ce_lanes": 17
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 3.2208760584203096,
+            "top1": 0.34615384615384615,
+            "delta_ce_ci95": [
+              -0.2828828455910295,
+              0.3182726417798548
+            ],
+            "lower_ce_lanes": 17
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.8236532406300368,
+            "top1": 0.548065185546875,
+            "delta_ce_ci95": [
+              0.06268093929951694,
+              0.07270128004518484
+            ],
+            "lower_ce_lanes": 0
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.3485213953878383,
+            "top1": 0.2535450935904708,
+            "delta_ce_ci95": [
+              0.190352541862581,
+              0.26521511444495827
+            ],
+            "lower_ce_lanes": 0
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.004974802024662495,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Leo",
+              "Mia",
+              "Kim",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.009537126868963242,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Mia",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 5,
+            "best_token": 3,
+            "mean_probability": 0.09872856736183167,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Rita",
+              "Mia",
+              "Kim",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.0484333410859108,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Mia",
+              "Kim",
+              "Kim",
+              "Rita",
+              "Lily",
+              "Kim",
+              "Rita"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.047963663935661316,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Samuel",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.005262051708996296,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Mia",
+              "Samuel",
+              "Rita",
+              "Mia",
+              "Mia",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 2,
+            "best_token": 0,
+            "mean_probability": 0.0018648294499143958,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Mia",
+              "Leo",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.0004922473453916609,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Leo",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 9,
+            "best_token": 1,
+            "mean_probability": 0.14121119678020477,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 2,
+            "best_token": 0,
+            "mean_probability": 0.02808132767677307,
+            "predictions": [
+              "Kim",
+              "Leo",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 54,
+        "best_token": 4,
+        "mean_probability": 0.03865491542383097
+      }
+    },
+    "openings": {
+      "recipe": {
+        "openings": true,
+        "steps": 800,
+        "interval": 100,
+        "lr": 1.8e-05,
+        "seed": 73,
+        "recall_weight": 1.0,
+        "short_control": true,
+        "carry": false,
+        "freeze_projections": false,
+        "prompt_recall": false
+      },
+      "selected": 800,
+      "curve": [
+        {
+          "short": {
+            "first": 2.4532289505004883,
+            "first4": 2.3904359340667725,
+            "all": 2.127678871154785
+          },
+          "long": {
+            "first": 2.249159336090088,
+            "first4": 2.14727520942688,
+            "all": 2.04606032371521
+          },
+          "control": {
+            "first": 4.362881660461426,
+            "first4": 3.320737361907959,
+            "all": 1.8765318393707275
+          },
+          "score": 2.177862584590912,
+          "step": 0
+        },
+        {
+          "short": {
+            "first": 2.371131420135498,
+            "first4": 2.3121750354766846,
+            "all": 2.0695018768310547
+          },
+          "long": {
+            "first": 2.1979637145996094,
+            "first4": 2.105879783630371,
+            "all": 2.0040018558502197
+          },
+          "control": {
+            "first": 4.469675064086914,
+            "first4": 3.2881417274475098,
+            "all": 1.8885676860809326
+          },
+          "score": 2.1228896379470825,
+          "step": 100
+        },
+        {
+          "short": {
+            "first": 2.362661600112915,
+            "first4": 2.2860891819000244,
+            "all": 2.0515294075012207
+          },
+          "long": {
+            "first": 2.1708080768585205,
+            "first4": 2.0821516513824463,
+            "all": 1.9920607805252075
+          },
+          "control": {
+            "first": 4.404745101928711,
+            "first4": 3.2224526405334473,
+            "all": 1.8743361234664917
+          },
+          "score": 2.1029577553272247,
+          "step": 200
+        },
+        {
+          "short": {
+            "first": 2.3451151847839355,
+            "first4": 2.2797091007232666,
+            "all": 2.0403597354888916
+          },
+          "long": {
+            "first": 2.1718971729278564,
+            "first4": 2.073756456375122,
+            "all": 1.988429069519043
+          },
+          "control": {
+            "first": 4.415607452392578,
+            "first4": 3.1838598251342773,
+            "all": 1.8787354230880737
+          },
+          "score": 2.095563590526581,
+          "step": 300
+        },
+        {
+          "short": {
+            "first": 2.3367741107940674,
+            "first4": 2.26214337348938,
+            "all": 2.0400493144989014
+          },
+          "long": {
+            "first": 2.174654245376587,
+            "first4": 2.0666699409484863,
+            "all": 1.9752411842346191
+          },
+          "control": {
+            "first": 4.405895233154297,
+            "first4": 3.1742935180664062,
+            "all": 1.8694645166397095
+          },
+          "score": 2.0860259532928467,
+          "step": 400
+        },
+        {
+          "short": {
+            "first": 2.303959608078003,
+            "first4": 2.249826669692993,
+            "all": 2.029576301574707
+          },
+          "long": {
+            "first": 2.142899513244629,
+            "first4": 2.058511734008789,
+            "all": 1.9684096574783325
+          },
+          "control": {
+            "first": 4.313421249389648,
+            "first4": 3.1705751419067383,
+            "all": 1.8590655326843262
+          },
+          "score": 2.0765810906887054,
+          "step": 500
+        },
+        {
+          "short": {
+            "first": 2.311694860458374,
+            "first4": 2.245774030685425,
+            "all": 2.020933151245117
+          },
+          "long": {
+            "first": 2.138463258743286,
+            "first4": 2.053842306137085,
+            "all": 1.9668313264846802
+          },
+          "control": {
+            "first": 4.386958599090576,
+            "first4": 3.1712839603424072,
+            "all": 1.855450987815857
+          },
+          "score": 2.071845203638077,
+          "step": 600
+        },
+        {
+          "short": {
+            "first": 2.3029191493988037,
+            "first4": 2.2446908950805664,
+            "all": 2.0173168182373047
+          },
+          "long": {
+            "first": 2.1443047523498535,
+            "first4": 2.0462379455566406,
+            "all": 1.958738923072815
+          },
+          "control": {
+            "first": 4.367942810058594,
+            "first4": 3.1524460315704346,
+            "all": 1.852835774421692
+          },
+          "score": 2.0667461454868317,
+          "step": 700
+        },
+        {
+          "short": {
+            "first": 2.2965710163116455,
+            "first4": 2.2225215435028076,
+            "all": 2.010528802871704
+          },
+          "long": {
+            "first": 2.1454901695251465,
+            "first4": 2.0412955284118652,
+            "all": 1.953757882118225
+          },
+          "control": {
+            "first": 4.304739952087402,
+            "first4": 3.128296375274658,
+            "all": 1.8485618829727173
+          },
+          "score": 2.0570259392261505,
+          "step": 800
+        }
+      ],
+      "original_flags": {
+        "openings": true,
+        "steps": 800,
+        "interval": 100,
+        "lr": 1.8e-05,
+        "seed": 73
+      },
+      "device": {
+        "rom_sha256": "57fb74cb0e80c37ac2eda1816c4de51f14ff5ceb9aa297a4974825a0ad1d6f59",
+        "mean_prefill_s": 8.260945510864257,
+        "mean_start_to_first_s": 8.7942,
+        "mean_steady_s": 7.6446,
+        "stress_18_prefill_s": 8.9805908203125,
+        "mean_12_prefill_s": 8.252250909805298,
+        "mean_12_steady_s": 7.64875,
+        "prompts": {
+          "Deep in the forest": {
+            "prefill_m_cycles": [
+              573784,
+              52664,
+              52672,
+              52665,
+              52687,
+              8040655
+            ],
+            "start_to_first_s": 8.941,
+            "steady_s": 7.663,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              543,
+              419,
+              258,
+              735,
+              892,
+              46,
+              423,
+              316,
+              726,
+              121,
+              280,
+              609,
+              258,
+              554,
+              104,
+              46,
+              367,
+              1014,
+              344,
+              326
+            ],
+            "text": ", a girl named Mia found a strange stone. It was shiny and made a wish. She picked it",
+            "vram_sha256": "eb0d2935e94b3b91c265e6ad305ffeede3f09743563bedc43c26ddb426261223"
+          },
+          "The ancient dragon": {
+            "prefill_m_cycles": [
+              567343,
+              52662,
+              52673,
+              52687,
+              7865114
+            ],
+            "start_to_first_s": 8.774,
+            "steady_s": 7.64,
+            "device_ids": [
+              316,
+              539,
+              607,
+              372,
+              641,
+              271,
+              323,
+              338,
+              257,
+              320,
+              528,
+              115,
+              46,
+              289,
+              539,
+              410,
+              316,
+              394,
+              570,
+              258,
+              539,
+              410,
+              59,
+              269
+            ],
+            "text": " was known for its clever tricks. The knight was not just a knight; he",
+            "vram_sha256": "8628dc3cdf96c5bd2651510f6d875665aed9d21e3f0d04a671c7d5a97299ea15"
+          },
+          "The wizard cast": {
+            "prefill_m_cycles": [
+              567271,
+              52671,
+              52666,
+              52664,
+              52693,
+              7900223
+            ],
+            "start_to_first_s": 8.741,
+            "steady_s": 7.644,
+            "device_ids": [
+              258,
+              375,
+              710,
+              44,
+              280,
+              261,
+              993,
+              316,
+              264,
+              893,
+              46,
+              309,
+              667,
+              884,
+              506,
+              261,
+              632,
+              270,
+              377,
+              326,
+              405,
+              46,
+              289,
+              476
+            ],
+            "text": " a spell, and the dragon was free. \"You must find the flower!\" it said. The girl",
+            "vram_sha256": "24e0ba1ff05cc550853c40754bb51173679521e1a80ffa6da4be1c8ccfbb5288"
+          },
+          "The robot opened": {
+            "prefill_m_cycles": [
+              576071,
+              52691,
+              7794867
+            ],
+            "start_to_first_s": 8.523,
+            "steady_s": 7.619,
+            "device_ids": [
+              641,
+              559,
+              280,
+              584,
+              46,
+              309,
+              667,
+              839,
+              419,
+              261,
+              781,
+              377,
+              326,
+              405,
+              46,
+              309,
+              667,
+              745,
+              818,
+              33,
+              332,
+              516,
+              508,
+              388
+            ],
+            "text": " its eyes and smiled. \"You have found the way!\" it said. \"You are brave! I can help you",
+            "vram_sha256": "5ae8e9a8e2f09b4d2c4e702760028c9294e66c943f5f90ab5c309b584f7c8018"
+          },
+          "A spaceship landed": {
+            "prefill_m_cycles": [
+              577478,
+              52672,
+              52668,
+              52663,
+              52673,
+              52687,
+              7952882
+            ],
+            "start_to_first_s": 8.992,
+            "steady_s": 7.657,
+            "device_ids": [
+              727,
+              335,
+              382,
+              258,
+              555,
+              813,
+              311,
+              46,
+              289,
+              1023,
+              115,
+              537,
+              465,
+              310,
+              333,
+              263,
+              409,
+              559,
+              46,
+              354,
+              364,
+              652,
+              559,
+              280
+            ],
+            "text": " softly on a small planet. The aliens looked at her with wide eyes. They had big eyes and",
+            "vram_sha256": "64a2c5ddbe2cc4a25a7e358a47f467868a108c9385f114739b1feaaa07ec8376"
+          },
+          "Q": {
+            "prefill_m_cycles": [
+              8314279
+            ],
+            "start_to_first_s": 8.054,
+            "steady_s": 7.63,
+            "device_ids": [
+              117,
+              105,
+              311,
+              335,
+              44,
+              258,
+              501,
+              580,
+              669,
+              856,
+              907,
+              298,
+              356,
+              979,
+              46,
+              357,
+              316,
+              539,
+              607,
+              372,
+              356,
+              510,
+              32,
+              409
+            ],
+            "text": "uietly, a boy named Samuel sat alone in his room. He was known for his bright ide",
+            "vram_sha256": "07e3e353a78ab0684b3756ad634dc7298341fcbef57bcac8f4bad38c99071566"
+          },
+          "ABCDEFGHIJKLMNOPQR": {
+            "prefill_m_cycles": [
+              568586,
+              52668,
+              52668,
+              52666,
+              52664,
+              52668,
+              52673,
+              52665,
+              52677,
+              52670,
+              52668,
+              52665,
+              52674,
+              52665,
+              52668,
+              52671,
+              52688,
+              8005528
+            ],
+            "start_to_first_s": 10.046,
+            "steady_s": 7.732,
+            "device_ids": [
+              415,
+              110,
+              335,
+              44,
+              258,
+              476,
+              580,
+              997,
+              751,
+              573,
+              258,
+              932,
+              46,
+              367,
+              877,
+              278,
+              729,
+              97,
+              119,
+              115,
+              46,
+              708,
+              450,
+              44
+            ],
+            "text": "unnly, a girl named Alice walked through a garden. She loved to draws. One day,",
+            "vram_sha256": "3c86395590bc64d56cc7ac97346577ba59d1dd0a9e750ee4901bfaba5b2e447a"
+          },
+          "Mia held a key": {
+            "prefill_m_cycles": [
+              574506,
+              52670,
+              52667,
+              52667,
+              52685,
+              7847559
+            ],
+            "start_to_first_s": 8.741,
+            "steady_s": 7.649,
+            "device_ids": [
+              298,
+              310,
+              771,
+              115,
+              46,
+              367,
+              350,
+              258,
+              691,
+              299,
+              769,
+              46,
+              309,
+              73,
+              516,
+              502,
+              572,
+              377,
+              312,
+              509,
+              46,
+              294,
+              773,
+              261
+            ],
+            "text": " in her hands. She felt a spark of hope. \"I can do this!\" she thought.\n\nWith the",
+            "vram_sha256": "bc11d312d8ba83463e76bbfc252e325477a7be9953466addbf403b3d0bbe50bd"
+          },
+          "Leo found a map": {
+            "prefill_m_cycles": [
+              573224,
+              52668,
+              52669,
+              52688,
+              7882666
+            ],
+            "start_to_first_s": 8.657,
+            "steady_s": 7.634,
+            "device_ids": [
+              298,
+              356,
+              465,
+              116,
+              336,
+              46,
+              423,
+              322,
+              772,
+              258,
+              797,
+              747,
+              258,
+              490,
+              316,
+              267,
+              763,
+              260,
+              651,
+              46,
+              357,
+              350,
+              258,
+              691
+            ],
+            "text": " in his attic. It showed a place where a treasure was buried deep. He felt a spark",
+            "vram_sha256": "aca6c1e7e4288e05ed7c1bfc8eeb17e19ac4e1202c6de434c3c07bb49ff49aea"
+          },
+          "The alien said": {
+            "prefill_m_cycles": [
+              563831,
+              52685,
+              7829985
+            ],
+            "start_to_first_s": 8.422,
+            "steady_s": 7.64,
+            "device_ids": [
+              44,
+              309,
+              73,
+              516,
+              508,
+              388,
+              377,
+              289,
+              501,
+              350,
+              292,
+              434,
+              100,
+              46,
+              354,
+              664,
+              343,
+              329,
+              272,
+              818,
+              455,
+              394,
+              570,
+              514
+            ],
+            "text": ", \"I can help you!\" The boy felt proud. They learned that being brave is not just about",
+            "vram_sha256": "a677a9d7cf1abec1a604f4435bae2d4ae5e075814dc1103f413a94550c78d08b"
+          },
+          "In a magic garden": {
+            "prefill_m_cycles": [
+              579603,
+              52662,
+              52694,
+              7882656
+            ],
+            "start_to_first_s": 8.674,
+            "steady_s": 7.648,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              997,
+              877,
+              278,
+              914,
+              116,
+              46,
+              367,
+              299,
+              116,
+              286,
+              350,
+              907,
+              44,
+              362,
+              312,
+              418,
+              115,
+              111,
+              350,
+              258
+            ],
+            "text": ", a girl named Alice loved to paint. She often felt alone, but she also felt a",
+            "vram_sha256": "ed2591507c3c9e1e0623dba0e110ec2b92a5b4928cd8cce1f3d521a17e5b8e01"
+          },
+          "A robot named Kim": {
+            "prefill_m_cycles": [
+              563838,
+              52673,
+              52681,
+              7865113
+            ],
+            "start_to_first_s": 8.69,
+            "steady_s": 7.629,
+            "device_ids": [
+              316,
+              267,
+              517,
+              121,
+              671,
+              272,
+              46,
+              367,
+              877,
+              278,
+              671,
+              257,
+              320,
+              528,
+              115,
+              382,
+              924,
+              46,
+              708,
+              450,
+              44,
+              312,
+              419,
+              258
+            ],
+            "text": " was busy playing. She loved to play tricks on everyone. One day, she found a",
+            "vram_sha256": "7d9f60933c14efb7972d20bc3fda2d6f9c52df84db8ce2790dab788285e2eb5f"
+          }
+        }
+      },
+      "integer": {
+        "manifest": "673a53b914d12b0b44b9b241e2cca09f13e8d29d904fc64e32474d80ec1e2558",
+        "table": "23ba756165a121db25c3770ca87a87e603b1c85e5e8bbde07734dd34cda2f090",
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 1.8673328742350341,
+            "top1": 0.5393961411156858,
+            "delta_ce_ci95": [
+              -0.17604804118150122,
+              -0.165896368463298
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.0416654217951584,
+            "top1": 0.3051586340518285,
+            "delta_ce_ci95": [
+              -0.49973027177182927,
+              -0.4335037625555225
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.056853022407219,
+            "top1": 0.5026640833131509,
+            "delta_ce_ci95": [
+              -0.3298891520533264,
+              -0.30187170889395204
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.8294288446005964,
+            "top1": 0.5467425526761928,
+            "delta_ce_ci95": [
+              -0.14752994919071524,
+              -0.136348917246437
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.7365567264845594,
+            "top1": 0.4,
+            "delta_ce_ci95": [
+              -0.3092761297246168,
+              0.19363904384154007
+            ],
+            "lower_ce_lanes": 14
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.8618540578153766,
+            "top1": 0.3870967741935484,
+            "delta_ce_ci95": [
+              -0.1455768041543408,
+              0.30321867674710495
+            ],
+            "lower_ce_lanes": 11
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0161370691314224,
+            "top1": 0.5069986979166666,
+            "delta_ce_ci95": [
+              -0.13630647094131618,
+              -0.11568025040573349
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.3021183356314023,
+            "top1": 0.4518229166666667,
+            "delta_ce_ci95": [
+              -0.2143291428710547,
+              -0.1395977616839645
+            ],
+            "lower_ce_lanes": 44
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.1831454413428637,
+            "top1": 0.4777018229166667,
+            "delta_ce_ci95": [
+              -0.18749283409106646,
+              -0.14465432337249015
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.9604676117276074,
+            "top1": 0.5167643229166666,
+            "delta_ce_ci95": [
+              -0.12410426244697399,
+              -0.10218605748980905
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.8871432742790173,
+            "top1": 0.42105263157894735,
+            "delta_ce_ci95": [
+              -0.18313787936834464,
+              0.8955805480214921
+            ],
+            "lower_ce_lanes": 7
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.993101288697549,
+            "top1": 0.35714285714285715,
+            "delta_ce_ci95": [
+              -0.2294671357253849,
+              1.2676431331443216
+            ],
+            "lower_ce_lanes": 4
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 1.9495584002445385,
+            "top1": 0.5204264322916666,
+            "delta_ce_ci95": [
+              -0.10578588460436655,
+              -0.08578654566886801
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.1667145644565156,
+            "top1": 0.486328125,
+            "delta_ce_ci95": [
+              -0.17093286977196676,
+              -0.08771560164430783
+            ],
+            "lower_ce_lanes": 41
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.059836968588116,
+            "top1": 0.501953125,
+            "delta_ce_ci95": [
+              -0.13060370696519696,
+              -0.09089849176897838
+            ],
+            "lower_ce_lanes": 46
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.9127988774633462,
+            "top1": 0.5265842013888888,
+            "delta_ce_ci95": [
+              -0.10289578754230927,
+              -0.0788966267210034
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 3.2020044006266684,
+            "top1": 0.3584905660377358,
+            "delta_ce_ci95": [
+              -0.2505511445264953,
+              0.2595683946614227
+            ],
+            "lower_ce_lanes": 14
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 3.2119726395377746,
+            "top1": 0.36538461538461536,
+            "delta_ce_ci95": [
+              -0.2677238765207227,
+              0.2550341625399823
+            ],
+            "lower_ce_lanes": 15
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.787207338138166,
+            "top1": 0.554595947265625,
+            "delta_ce_ci95": [
+              0.02741257220185307,
+              0.03538400472666855
+            ],
+            "lower_ce_lanes": 0
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.2573848706340818,
+            "top1": 0.27283040272263187,
+            "delta_ce_ci95": [
+              0.09761194194865486,
+              0.17365561834068222
+            ],
+            "lower_ce_lanes": 9
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 6,
+            "best_token": 0,
+            "mean_probability": 0.0049874624237418175,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Leo",
+              "Mia",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.013079644180834293,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Mia",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 2,
+            "best_token": 1,
+            "mean_probability": 0.03500928729772568,
+            "predictions": [
+              "Mia",
+              "Mia",
+              "Alex",
+              "Mia",
+              "Alex",
+              "Mia",
+              "Mia",
+              "Mia",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 3,
+            "best_token": 0,
+            "mean_probability": 0.015770766884088516,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Mia",
+              "Mia",
+              "Leo",
+              "Rita",
+              "Mia",
+              "Mia",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.06485548615455627,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Mia",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 6,
+            "best_token": 0,
+            "mean_probability": 0.0036643354687839746,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Mia",
+              "Samuel",
+              "Rita",
+              "Mia",
+              "Alice",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 1,
+            "best_token": 0,
+            "mean_probability": 0.001505020773038268,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.002981579629704356,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Rita",
+              "Kim",
+              "Kim",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 7,
+            "best_token": 0,
+            "mean_probability": 0.11385389417409897,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Leo",
+              "Mia",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.019771648570895195,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 49,
+        "best_token": 1,
+        "mean_probability": 0.027547912555746734
+      }
+    },
+    "carry": {
+      "recipe": {
+        "carry": true,
+        "openings": true,
+        "steps": 800,
+        "interval": 100,
+        "lr": 1.8e-05,
+        "seed": 73,
+        "recall_weight": 1.0,
+        "short_control": false,
+        "freeze_projections": false,
+        "prompt_recall": false
+      },
+      "selected": 0,
+      "curve": [
+        {
+          "short": {
+            "first": 2.4532289505004883,
+            "first4": 2.3904359340667725,
+            "all": 2.127678871154785
+          },
+          "long": {
+            "first": 2.249159336090088,
+            "first4": 2.14727520942688,
+            "all": 2.04606032371521
+          },
+          "control": {
+            "first": 4.362881660461426,
+            "first4": 3.320737361907959,
+            "all": 1.8765318393707275
+          },
+          "score": 2.177862584590912,
+          "stream": 1.7326393127441406,
+          "step": 0
+        },
+        {
+          "short": {
+            "first": 2.437561273574829,
+            "first4": 2.370581865310669,
+            "all": 2.1196465492248535
+          },
+          "long": {
+            "first": 2.254164695739746,
+            "first4": 2.1483397483825684,
+            "all": 2.0482068061828613
+          },
+          "control": {
+            "first": 4.45631217956543,
+            "first4": 3.2830891609191895,
+            "all": 1.9025216102600098
+          },
+          "score": 2.171693742275238,
+          "stream": 1.776761531829834,
+          "step": 100
+        },
+        {
+          "short": {
+            "first": 2.40488862991333,
+            "first4": 2.350435733795166,
+            "all": 2.101731061935425
+          },
+          "long": {
+            "first": 2.209083080291748,
+            "first4": 2.1298670768737793,
+            "all": 2.0300893783569336
+          },
+          "control": {
+            "first": 4.4835100173950195,
+            "first4": 3.3073012828826904,
+            "all": 1.8947969675064087
+          },
+          "score": 2.153030812740326,
+          "stream": 1.7690296173095703,
+          "step": 200
+        },
+        {
+          "short": {
+            "first": 2.4157793521881104,
+            "first4": 2.332467794418335,
+            "all": 2.0977253913879395
+          },
+          "long": {
+            "first": 2.1994972229003906,
+            "first4": 2.119685649871826,
+            "all": 2.023635149002075
+          },
+          "control": {
+            "first": 4.542608737945557,
+            "first4": 3.3125510215759277,
+            "all": 1.8924964666366577
+          },
+          "score": 2.143378496170044,
+          "stream": 1.7650548219680786,
+          "step": 300
+        },
+        {
+          "short": {
+            "first": 2.42453670501709,
+            "first4": 2.3409385681152344,
+            "all": 2.0881266593933105
+          },
+          "long": {
+            "first": 2.2351207733154297,
+            "first4": 2.1147305965423584,
+            "all": 2.020474672317505
+          },
+          "control": {
+            "first": 4.481839179992676,
+            "first4": 3.30883526802063,
+            "all": 1.8865553140640259
+          },
+          "score": 2.141067624092102,
+          "stream": 1.7620391845703125,
+          "step": 400
+        },
+        {
+          "short": {
+            "first": 2.371121644973755,
+            "first4": 2.3170201778411865,
+            "all": 2.077749252319336
+          },
+          "long": {
+            "first": 2.2159411907196045,
+            "first4": 2.110414505004883,
+            "all": 2.0151357650756836
+          },
+          "control": {
+            "first": 4.453835487365723,
+            "first4": 3.2710256576538086,
+            "all": 1.8793765306472778
+          },
+          "score": 2.130079925060272,
+          "stream": 1.747403860092163,
+          "step": 500
+        },
+        {
+          "short": {
+            "first": 2.361898422241211,
+            "first4": 2.304842710494995,
+            "all": 2.073618173599243
+          },
+          "long": {
+            "first": 2.1911776065826416,
+            "first4": 2.0963616371154785,
+            "all": 2.002525806427002
+          },
+          "control": {
+            "first": 4.443337440490723,
+            "first4": 3.2681853771209717,
+            "all": 1.872299075126648
+          },
+          "score": 2.1193370819091797,
+          "stream": 1.7481907606124878,
+          "step": 600
+        },
+        {
+          "short": {
+            "first": 2.372136354446411,
+            "first4": 2.3022897243499756,
+            "all": 2.063532590866089
+          },
+          "long": {
+            "first": 2.1828885078430176,
+            "first4": 2.0839104652404785,
+            "all": 1.9931176900863647
+          },
+          "control": {
+            "first": 4.417738914489746,
+            "first4": 3.253843307495117,
+            "all": 1.8697789907455444
+          },
+          "score": 2.110712617635727,
+          "stream": 1.7457042932510376,
+          "step": 700
+        },
+        {
+          "short": {
+            "first": 2.381998300552368,
+            "first4": 2.3052141666412354,
+            "all": 2.0625460147857666
+          },
+          "long": {
+            "first": 2.175617218017578,
+            "first4": 2.089857578277588,
+            "all": 1.9932467937469482
+          },
+          "control": {
+            "first": 4.521145820617676,
+            "first4": 3.309668779373169,
+            "all": 1.8707246780395508
+          },
+          "score": 2.1127161383628845,
+          "stream": 1.7461392879486084,
+          "step": 800
+        }
+      ],
+      "original_flags": {
+        "carry": true,
+        "openings": true,
+        "steps": 800,
+        "interval": 100,
+        "lr": 1.8e-05,
+        "seed": 73
+      }
+    },
+    "scales": {
+      "recipe": {
+        "carry": true,
+        "openings": true,
+        "steps": 500,
+        "interval": 100,
+        "lr": 0.00012,
+        "seed": 73,
+        "recall_weight": 1.0,
+        "short_control": false,
+        "freeze_projections": true,
+        "prompt_recall": false
+      },
+      "selected": 500,
+      "curve": [
+        {
+          "short": {
+            "first": 2.4532289505004883,
+            "first4": 2.3904359340667725,
+            "all": 2.127678871154785
+          },
+          "long": {
+            "first": 2.249159336090088,
+            "first4": 2.14727520942688,
+            "all": 2.04606032371521
+          },
+          "control": {
+            "first": 4.362881660461426,
+            "first4": 3.320737361907959,
+            "all": 1.8765318393707275
+          },
+          "score": 2.177862584590912,
+          "stream": 1.7326393127441406,
+          "step": 0
+        },
+        {
+          "short": {
+            "first": 2.415384292602539,
+            "first4": 2.3512697219848633,
+            "all": 2.098085403442383
+          },
+          "long": {
+            "first": 2.2283592224121094,
+            "first4": 2.1275179386138916,
+            "all": 2.0216758251190186
+          },
+          "control": {
+            "first": 4.346428871154785,
+            "first4": 3.262053966522217,
+            "all": 1.862820029258728
+          },
+          "score": 2.149637222290039,
+          "stream": 1.733083963394165,
+          "step": 100
+        },
+        {
+          "short": {
+            "first": 2.388638496398926,
+            "first4": 2.333454132080078,
+            "all": 2.086885452270508
+          },
+          "long": {
+            "first": 2.210106134414673,
+            "first4": 2.1151106357574463,
+            "all": 2.018514394760132
+          },
+          "control": {
+            "first": 4.353355884552002,
+            "first4": 3.264094114303589,
+            "all": 1.8595727682113647
+          },
+          "score": 2.138491153717041,
+          "stream": 1.726710319519043,
+          "step": 200
+        },
+        {
+          "short": {
+            "first": 2.3703510761260986,
+            "first4": 2.316586494445801,
+            "all": 2.0767834186553955
+          },
+          "long": {
+            "first": 2.2002956867218018,
+            "first4": 2.1140289306640625,
+            "all": 2.0097689628601074
+          },
+          "control": {
+            "first": 4.3727335929870605,
+            "first4": 3.254570960998535,
+            "all": 1.8555982112884521
+          },
+          "score": 2.1292919516563416,
+          "stream": 1.7276686429977417,
+          "step": 300
+        },
+        {
+          "short": {
+            "first": 2.3767378330230713,
+            "first4": 2.321218729019165,
+            "all": 2.0784530639648438
+          },
+          "long": {
+            "first": 2.202474594116211,
+            "first4": 2.11435866355896,
+            "all": 2.0107312202453613
+          },
+          "control": {
+            "first": 4.355576515197754,
+            "first4": 3.2628941535949707,
+            "all": 1.855007529258728
+          },
+          "score": 2.1311904191970825,
+          "stream": 1.7258496284484863,
+          "step": 400
+        },
+        {
+          "short": {
+            "first": 2.3744776248931885,
+            "first4": 2.3213818073272705,
+            "all": 2.078216791152954
+          },
+          "long": {
+            "first": 2.1989336013793945,
+            "first4": 2.1083195209503174,
+            "all": 2.009002685546875
+          },
+          "control": {
+            "first": 4.338399887084961,
+            "first4": 3.2582578659057617,
+            "all": 1.8559788465499878
+          },
+          "score": 2.1292302012443542,
+          "stream": 1.7279069423675537,
+          "step": 500
+        }
+      ],
+      "original_flags": {
+        "freeze_matrices": true,
+        "carry": true,
+        "openings": true,
+        "steps": 500,
+        "interval": 100,
+        "lr": 0.00012,
+        "seed": 73
+      },
+      "device": {
+        "rom_sha256": "54940c767b835ddd4eb9504b07981f75670ef325987828a47e91914ca17d6920",
+        "mean_prefill_s": 8.250897216796876,
+        "mean_start_to_first_s": 8.7838,
+        "mean_steady_s": 7.6518,
+        "stress_18_prefill_s": 8.997325897216797,
+        "mean_12_prefill_s": 8.248061180114746,
+        "mean_12_steady_s": 7.650916666666666,
+        "prompts": {
+          "Deep in the forest": {
+            "prefill_m_cycles": [
+              573778,
+              52673,
+              52666,
+              52665,
+              52689,
+              7935329
+            ],
+            "start_to_first_s": 8.841,
+            "steady_s": 7.667,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              543,
+              419,
+              258,
+              555,
+              835,
+              46,
+              423,
+              316,
+              551,
+              280,
+              281,
+              395,
+              121,
+              44,
+              362,
+              326,
+              537,
+              551,
+              280,
+              281
+            ],
+            "text": ", a girl named Mia found a small door. It was old and dusty, but it looked old and d",
+            "vram_sha256": "3e08973f609fcab1301fd2736bfdde89370f84efc2d85bd8d58319b4257eba86"
+          },
+          "The ancient dragon": {
+            "prefill_m_cycles": [
+              567337,
+              52669,
+              52669,
+              52693,
+              7900210
+            ],
+            "start_to_first_s": 8.807,
+            "steady_s": 7.653,
+            "device_ids": [
+              275,
+              260,
+              310,
+              278,
+              258,
+              737,
+              834,
+              46,
+              571,
+              534,
+              44,
+              312,
+              419,
+              258,
+              723,
+              317,
+              823,
+              299,
+              904,
+              487,
+              262,
+              115,
+              280,
+              352
+            ],
+            "text": " led her to a hidden cave. Inside, she found a chest full of gold coins and j",
+            "vram_sha256": "7c495462330d8add8d5d693335a50ad6f103f8a4e1891a7b0326d6d8c6857354"
+          },
+          "The wizard cast": {
+            "prefill_m_cycles": [
+              567273,
+              52667,
+              52666,
+              52667,
+              52691,
+              7917763
+            ],
+            "start_to_first_s": 8.757,
+            "steady_s": 7.638,
+            "device_ids": [
+              258,
+              375,
+              710,
+              299,
+              495,
+              46,
+              289,
+              263,
+              546,
+              468,
+              259,
+              360,
+              258,
+              285,
+              473,
+              629,
+              519,
+              278,
+              261,
+              271,
+              504,
+              323,
+              46,
+              309
+            ],
+            "text": " a spell of light. The wizard sent a message back to the castle. \"",
+            "vram_sha256": "604260f336653cdba34f5fd5be854a2c4d3fd63eed552cd86f9cf1a14c59be9c"
+          },
+          "The robot opened": {
+            "prefill_m_cycles": [
+              576073,
+              52691,
+              7847549
+            ],
+            "start_to_first_s": 8.573,
+            "steady_s": 7.632,
+            "device_ids": [
+              641,
+              559,
+              280,
+              584,
+              46,
+              309,
+              667,
+              839,
+              419,
+              261,
+              564,
+              333,
+              262,
+              388,
+              454,
+              326,
+              405,
+              46,
+              309,
+              667,
+              839,
+              419,
+              261,
+              402
+            ],
+            "text": " its eyes and smiled. \"You have found the magic within you,\" it said. \"You have found the heart",
+            "vram_sha256": "76c90baeb213446ac5c599aee5b7633d2c74bee84026637ae43ba806f347d431"
+          },
+          "A spaceship landed": {
+            "prefill_m_cycles": [
+              577480,
+              52671,
+              52661,
+              52673,
+              52665,
+              52693,
+              7900203
+            ],
+            "start_to_first_s": 8.941,
+            "steady_s": 7.669,
+            "device_ids": [
+              298,
+              261,
+              653,
+              46,
+              289,
+              501,
+              350,
+              258,
+              337,
+              517,
+              104,
+              299,
+              995,
+              951,
+              46,
+              357,
+              720,
+              269,
+              364,
+              278,
+              508,
+              46,
+              294,
+              72
+            ],
+            "text": " in the sky. The boy felt a rush of excitement. He knew he had to help.\n\nH",
+            "vram_sha256": "d69f9347b47b254c8a5c8e38be4d4de7b34ccff1741c7bc1b079234b4cbcf17d"
+          },
+          "Q": {
+            "prefill_m_cycles": [
+              8331834
+            ],
+            "start_to_first_s": 8.071,
+            "steady_s": 7.604,
+            "device_ids": [
+              117,
+              101,
+              107,
+              44,
+              261,
+              928,
+              270,
+              916,
+              260,
+              261,
+              328,
+              101,
+              101,
+              107,
+              447,
+              299,
+              399,
+              410,
+              46,
+              354,
+              683,
+              615,
+              299,
+              385
+            ],
+            "text": "uek, the leader called the Seekers of Light. They shared stories of their",
+            "vram_sha256": "0e9994c6f4a1bd88d2ae5a96847d836d2d2da4e8b14fca4e60d7eae522570b42"
+          },
+          "ABCDEFGHIJKLMNOPQR": {
+            "prefill_m_cycles": [
+              568580,
+              52670,
+              52673,
+              52666,
+              52668,
+              52666,
+              52668,
+              52666,
+              52683,
+              52668,
+              52663,
+              52667,
+              52672,
+              52668,
+              52666,
+              52671,
+              52688,
+              8023077
+            ],
+            "start_to_first_s": 10.063,
+            "steady_s": 7.758,
+            "device_ids": [
+              371,
+              838,
+              372,
+              261,
+              337,
+              381,
+              334,
+              271,
+              504,
+              323,
+              44,
+              258,
+              501,
+              580,
+              616,
+              340,
+              475,
+              298,
+              258,
+              555,
+              902,
+              46,
+              357,
+              877
+            ],
+            "text": "urning for the royal castle, a boy named Alex lived in a small village. He loved",
+            "vram_sha256": "04ba5a3b138eefed35c807e74f0c04afd9584d56943e4bb5ecd888785f76542d"
+          },
+          "Mia held a key": {
+            "prefill_m_cycles": [
+              574508,
+              52662,
+              52672,
+              52670,
+              52685,
+              7935332
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.642,
+            "device_ids": [
+              298,
+              310,
+              771,
+              44,
+              258,
+              608,
+              365,
+              270,
+              299,
+              261,
+              292,
+              504,
+              46,
+              367,
+              677,
+              343,
+              261,
+              906,
+              490,
+              316,
+              394,
+              261,
+              749,
+              121
+            ],
+            "text": " in her hand, a reminder of the past. She realized that the true treasure was not the key",
+            "vram_sha256": "83a000e759d8a663736c40ce7f02084b6db59a9748be87019691b1f8b139e8a7"
+          },
+          "Leo found a map": {
+            "prefill_m_cycles": [
+              573222,
+              52665,
+              52671,
+              52686,
+              7794872
+            ],
+            "start_to_first_s": 8.59,
+            "steady_s": 7.636,
+            "device_ids": [
+              343,
+              275,
+              260,
+              278,
+              258,
+              737,
+              490,
+              46,
+              289,
+              739,
+              275,
+              260,
+              398,
+              278,
+              258,
+              490,
+              723,
+              317,
+              46,
+              357,
+              350,
+              258,
+              296,
+              320
+            ],
+            "text": " that led to a hidden treasure. The map led him to a treasure chest. He felt a thri",
+            "vram_sha256": "310cc3f2ead70d54215f6401a0d8421e80807fcf44441f4ae813089e2b69fe48"
+          },
+          "The alien said": {
+            "prefill_m_cycles": [
+              563833,
+              52683,
+              7812444
+            ],
+            "start_to_first_s": 8.406,
+            "steady_s": 7.642,
+            "device_ids": [
+              44,
+              309,
+              667,
+              516,
+              329,
+              818,
+              280,
+              554,
+              104,
+              372,
+              261,
+              264,
+              319,
+              355,
+              499,
+              289,
+              501,
+              350,
+              258,
+              755,
+              694,
+              298,
+              356,
+              402
+            ],
+            "text": ", \"You can be brave and wish for the future.\" The boy felt a warmth in his heart",
+            "vram_sha256": "9b380c71c8659bc65816ef0241e5c30418a8305f3c267481f04857526df3eae0"
+          },
+          "In a magic garden": {
+            "prefill_m_cycles": [
+              579601,
+              52669,
+              52685,
+              7847536
+            ],
+            "start_to_first_s": 8.64,
+            "steady_s": 7.632,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              997,
+              877,
+              278,
+              914,
+              116,
+              46,
+              367,
+              914,
+              788,
+              831,
+              44,
+              362,
+              312,
+              316,
+              258,
+              102,
+              114,
+              97,
+              308,
+              299
+            ],
+            "text": ", a girl named Alice loved to paint. She painted flowers, but she was afraid of",
+            "vram_sha256": "2b738d294bf52aafc808ca8f6eed824e818a7adb37cb64afbf1f1bd44e6bf79f"
+          },
+          "A robot named Kim": {
+            "prefill_m_cycles": [
+              563840,
+              52670,
+              52682,
+              7882662
+            ],
+            "start_to_first_s": 8.707,
+            "steady_s": 7.638,
+            "device_ids": [
+              316,
+              671,
+              272,
+              298,
+              261,
+              292,
+              413,
+              46,
+              640,
+              877,
+              278,
+              970,
+              46,
+              708,
+              450,
+              44,
+              312,
+              419,
+              258,
+              735,
+              879,
+              343,
+              537,
+              453
+            ],
+            "text": " was playing in the park. Kim loved to explore. One day, she found a strange rock that looked like",
+            "vram_sha256": "bba17d237f64b0ec3c7fceb8d3d4cdd0b1eeaf86610395f7afb8b07319d5cc15"
+          }
+        }
+      },
+      "integer": {
+        "manifest": "c6a7fcc3af24a4bbdc9716fe5de5b223f26e31afcc10a29947e06eebafe6cd41",
+        "table": "e58a58db0bc33a531a82b7f12f14a4306efdd0cc6d3f1f67557b134baa4d9b34",
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 1.9561140167939604,
+            "top1": 0.5227960765318479,
+            "delta_ce_ci95": [
+              -0.0847478902904929,
+              -0.07956049317587972
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.3177641212537767,
+            "top1": 0.2642286267861468,
+            "delta_ce_ci95": [
+              -0.2105057505249107,
+              -0.1718540230644347
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.2321550445694296,
+            "top1": 0.47257205134415115,
+            "delta_ce_ci95": [
+              -0.14903554495312135,
+              -0.13216284695464472
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.9009058112388673,
+            "top1": 0.5328408815693872,
+            "delta_ce_ci95": [
+              -0.07375944226549638,
+              -0.06735854640648052
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.7856808598127425,
+            "top1": 0.35555555555555557,
+            "delta_ce_ci95": [
+              -0.16780510085001177,
+              0.18696089014465492
+            ],
+            "lower_ce_lanes": 11
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.865855144197872,
+            "top1": 0.3225806451612903,
+            "delta_ce_ci95": [
+              -0.21845536563892687,
+              0.29902505764411336
+            ],
+            "lower_ce_lanes": 8
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0862603050345814,
+            "top1": 0.4945882161458333,
+            "delta_ce_ci95": [
+              -0.06219015602604956,
+              -0.050047774373292636
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.4090449421393516,
+            "top1": 0.4322916666666667,
+            "delta_ce_ci95": [
+              -0.09238964115879039,
+              -0.0454415636236871
+            ],
+            "lower_ce_lanes": 40
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.278210540997683,
+            "top1": 0.4562174479166667,
+            "delta_ce_ci95": [
+              -0.08389800513707511,
+              -0.0578157161954004
+            ],
+            "lower_ce_lanes": 46
+          },
+          "later": {
+            "count": 18432,
+            "ce": 2.0222768930468806,
+            "top1": 0.5073784722222222,
+            "delta_ce_ci95": [
+              -0.05778292185806823,
+              -0.044999586618465155
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.43338623892908,
+            "top1": 0.42105263157894735,
+            "delta_ce_ci95": [
+              -0.5171940448715098,
+              0.13157958604142275
+            ],
+            "lower_ce_lanes": 8
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.545252487262977,
+            "top1": 0.35714285714285715,
+            "delta_ce_ci95": [
+              -0.4357964585821789,
+              0.26436432440621915
+            ],
+            "lower_ce_lanes": 3
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0049632700650863,
+            "top1": 0.512939453125,
+            "delta_ce_ci95": [
+              -0.04619279159581969,
+              -0.034335132786058986
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.26889360691851,
+            "top1": 0.4635416666666667,
+            "delta_ce_ci95": [
+              -0.051806736517093555,
+              0.0001959409739574314
+            ],
+            "lower_ce_lanes": 30
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.1358207976772823,
+            "top1": 0.4832356770833333,
+            "delta_ce_ci95": [
+              -0.04705960962132254,
+              -0.021996677365399824
+            ],
+            "lower_ce_lanes": 38
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.9613440941943547,
+            "top1": 0.5228407118055556,
+            "delta_ce_ci95": [
+              -0.0497087348866549,
+              -0.03492932560914001
+            ],
+            "lower_ce_lanes": 47
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 3.2637662679519295,
+            "top1": 0.2830188679245283,
+            "delta_ce_ci95": [
+              -0.10238788407129634,
+              0.2544762079236342
+            ],
+            "lower_ce_lanes": 14
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 3.2837280098062296,
+            "top1": 0.28846153846153844,
+            "delta_ce_ci95": [
+              -0.10618596760112615,
+              0.25761698321797494
+            ],
+            "lower_ce_lanes": 14
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.7453569304811893,
+            "top1": 0.5646565755208334,
+            "delta_ce_ci95": [
+              -0.01301817134624155,
+              -0.007852514035249624
+            ],
+            "lower_ce_lanes": 43
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.1697351382924457,
+            "top1": 0.3017583664208735,
+            "delta_ce_ci95": [
+              0.025214704486859144,
+              0.0722650719886512
+            ],
+            "lower_ce_lanes": 15
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.014489073306322098,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.013720388524234295,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 5,
+            "best_token": 3,
+            "mean_probability": 0.096678726375103,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Mia",
+              "Lily",
+              "Alex",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 5,
+            "best_token": 1,
+            "mean_probability": 0.08782877027988434,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Mia",
+              "Kim",
+              "Leo",
+              "Rita",
+              "Lily",
+              "Kim",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 7,
+            "best_token": 0,
+            "mean_probability": 0.059715550392866135,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Samuel",
+              "Lily",
+              "Alice",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 7,
+            "best_token": 0,
+            "mean_probability": 0.00494473148137331,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.0076315635815262794,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Leo",
+              "Alex",
+              "Alex",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 3,
+            "best_token": 0,
+            "mean_probability": 0.0009341349359601736,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Leo",
+              "Kim",
+              "Samuel",
+              "Leo",
+              "Kim",
+              "Kim",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.12068504840135574,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.04265711084008217,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 62,
+        "best_token": 4,
+        "mean_probability": 0.04492850981187076
+      }
+    },
+    "boost": {
+      "recipe": {
+        "freeze_projections": true,
+        "prompt_recall": true,
+        "carry": true,
+        "openings": true,
+        "steps": 500,
+        "interval": 100,
+        "lr": 0.00012,
+        "seed": 73,
+        "recall_weight": 1.0,
+        "short_control": false
+      },
+      "selected": 500,
+      "curve": [
+        {
+          "short": {
+            "first": 2.4532289505004883,
+            "first4": 2.3904359340667725,
+            "all": 2.127678871154785
+          },
+          "long": {
+            "first": 2.249159336090088,
+            "first4": 2.14727520942688,
+            "all": 2.04606032371521
+          },
+          "control": {
+            "first": 4.362881660461426,
+            "first4": 3.320737361907959,
+            "all": 1.8765318393707275
+          },
+          "score": 2.177862584590912,
+          "stream": 1.7326393127441406,
+          "step": 0
+        },
+        {
+          "short": {
+            "first": 2.4028990268707275,
+            "first4": 2.348686456680298,
+            "all": 2.0977323055267334
+          },
+          "long": {
+            "first": 2.218759298324585,
+            "first4": 2.125119209289551,
+            "all": 2.0222582817077637
+          },
+          "control": {
+            "first": 4.324840545654297,
+            "first4": 3.2640621662139893,
+            "all": 1.8619800806045532
+          },
+          "score": 2.1484490633010864,
+          "stream": 1.7304362058639526,
+          "step": 100
+        },
+        {
+          "short": {
+            "first": 2.39263916015625,
+            "first4": 2.3335554599761963,
+            "all": 2.0870885848999023
+          },
+          "long": {
+            "first": 2.210304021835327,
+            "first4": 2.114840030670166,
+            "all": 2.0197370052337646
+          },
+          "control": {
+            "first": 4.361870765686035,
+            "first4": 3.2659387588500977,
+            "all": 1.8606797456741333
+          },
+          "score": 2.1388052701950073,
+          "stream": 1.728182315826416,
+          "step": 200
+        },
+        {
+          "short": {
+            "first": 2.3843278884887695,
+            "first4": 2.3228795528411865,
+            "all": 2.07889461517334
+          },
+          "long": {
+            "first": 2.205552577972412,
+            "first4": 2.115673303604126,
+            "all": 2.0109667778015137
+          },
+          "control": {
+            "first": 4.367884635925293,
+            "first4": 3.258927583694458,
+            "all": 1.85475754737854
+          },
+          "score": 2.1321035623550415,
+          "stream": 1.726686716079712,
+          "step": 300
+        },
+        {
+          "short": {
+            "first": 2.379943609237671,
+            "first4": 2.320829391479492,
+            "all": 2.079071044921875
+          },
+          "long": {
+            "first": 2.2004029750823975,
+            "first4": 2.11093807220459,
+            "all": 2.008082866668701
+          },
+          "control": {
+            "first": 4.3537917137146,
+            "first4": 3.2535314559936523,
+            "all": 1.8543647527694702
+          },
+          "score": 2.1297303438186646,
+          "stream": 1.7252877950668335,
+          "step": 400
+        },
+        {
+          "short": {
+            "first": 2.385277032852173,
+            "first4": 2.3204762935638428,
+            "all": 2.074477195739746
+          },
+          "long": {
+            "first": 2.189211368560791,
+            "first4": 2.1083269119262695,
+            "all": 2.0084338188171387
+          },
+          "control": {
+            "first": 4.353986740112305,
+            "first4": 3.26161789894104,
+            "all": 1.8543566465377808
+          },
+          "score": 2.1279285550117493,
+          "stream": 1.7247445583343506,
+          "step": 500
+        }
+      ],
+      "original_flags": {
+        "freeze_projections": true,
+        "prompt_recall": true,
+        "carry": true,
+        "openings": true,
+        "steps": 500,
+        "interval": 100,
+        "lr": 0.00012,
+        "seed": 73
+      },
+      "device": {
+        "rom_sha256": "f28c3e4982bc5034082b822cbb5e5268fb9b1f1661176a5f5bf3ddf11c9ffd85",
+        "mean_prefill_s": 8.274333000183105,
+        "mean_start_to_first_s": 8.8072,
+        "mean_steady_s": 7.6608,
+        "stress_18_prefill_s": 8.997323989868164,
+        "mean_12_prefill_s": 8.267592668533325,
+        "mean_12_steady_s": 7.650166666666666,
+        "prompts": {
+          "Deep in the forest": {
+            "prefill_m_cycles": [
+              573780,
+              52670,
+              52670,
+              52665,
+              52685,
+              8058217
+            ],
+            "start_to_first_s": 8.958,
+            "steady_s": 7.691,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              543,
+              419,
+              258,
+              555,
+              835,
+              46,
+              423,
+              316,
+              555,
+              280,
+              487,
+              897,
+              333,
+              513,
+              894,
+              46,
+              543,
+              350,
+              258,
+              990
+            ],
+            "text": ", a girl named Mia found a small door. It was small and covered with leaves. Mia felt a pull",
+            "vram_sha256": "2784b45e0869585d4cd62b73b73d2808728a8a6115f0770f8cd8f7ffc0d0d820"
+          },
+          "The ancient dragon": {
+            "prefill_m_cycles": [
+              567337,
+              52675,
+              52661,
+              52693,
+              7900211
+            ],
+            "start_to_first_s": 8.807,
+            "steady_s": 7.657,
+            "device_ids": [
+              275,
+              260,
+              456,
+              278,
+              258,
+              737,
+              834,
+              46,
+              571,
+              534,
+              44,
+              331,
+              419,
+              258,
+              723,
+              317,
+              823,
+              299,
+              904,
+              487,
+              262,
+              115,
+              280,
+              352
+            ],
+            "text": " led them to a hidden cave. Inside, they found a chest full of gold coins and j",
+            "vram_sha256": "78c54dadf88195354ba9cff67617e8b9299100b86519374af7f876f030b378d2"
+          },
+          "The wizard cast": {
+            "prefill_m_cycles": [
+              567273,
+              52662,
+              52674,
+              52662,
+              52689,
+              7917768
+            ],
+            "start_to_first_s": 8.757,
+            "steady_s": 7.638,
+            "device_ids": [
+              258,
+              375,
+              710,
+              44,
+              280,
+              261,
+              263,
+              546,
+              468,
+              259,
+              360,
+              322,
+              105,
+              338,
+              115,
+              786,
+              385,
+              375,
+              710,
+              115,
+              46,
+              309,
+              667,
+              884
+            ],
+            "text": " a spell, and the wizard sent shivers down their spells. \"You must",
+            "vram_sha256": "e58c302e57f19fe930cb33d6177c2fe88532b6213e079a6bac58868fa3068052"
+          },
+          "The robot opened": {
+            "prefill_m_cycles": [
+              576073,
+              52691,
+              7847535
+            ],
+            "start_to_first_s": 8.573,
+            "steady_s": 7.637,
+            "device_ids": [
+              641,
+              559,
+              280,
+              584,
+              46,
+              309,
+              667,
+              839,
+              419,
+              261,
+              564,
+              333,
+              262,
+              388,
+              377,
+              326,
+              405,
+              46,
+              294,
+              284,
+              476,
+              350,
+              258,
+              755
+            ],
+            "text": " its eyes and smiled. \"You have found the magic within you!\" it said.\n\nThe girl felt a warm",
+            "vram_sha256": "5c565b67c3e9c2558baf0daa89d5bf833ee9566497c11241437ed4a645aab127"
+          },
+          "A spaceship landed": {
+            "prefill_m_cycles": [
+              577480,
+              52666,
+              52669,
+              52671,
+              52665,
+              52691,
+              7900202
+            ],
+            "start_to_first_s": 8.941,
+            "steady_s": 7.681,
+            "device_ids": [
+              298,
+              261,
+              653,
+              46,
+              289,
+              501,
+              39,
+              115,
+              402,
+              337,
+              785,
+              46,
+              309,
+              73,
+              884,
+              506,
+              326,
+              377,
+              269,
+              844,
+              46,
+              289,
+              501,
+              39
+            ],
+            "text": " in the sky. The boy's heart raced. \"I must find it!\" he shouted. The boy'",
+            "vram_sha256": "df6f0d4c81721d5d4cd0640967d3f083c2838a9396c2d54f013f12c4f0f30c7e"
+          },
+          "Q": {
+            "prefill_m_cycles": [
+              8331835
+            ],
+            "start_to_first_s": 8.071,
+            "steady_s": 7.586,
+            "device_ids": [
+              117,
+              101,
+              107,
+              44,
+              261,
+              928,
+              270,
+              916,
+              260,
+              261,
+              928,
+              270,
+              46,
+              309,
+              900,
+              884,
+              329,
+              818,
+              377,
+              312,
+              405,
+              46,
+              289,
+              928
+            ],
+            "text": "uek, the leader called the leader. \"We must be brave!\" she said. The lead",
+            "vram_sha256": "e5c32dc24a42ab7a47e29cea37f323ef4208d1f6092dfbafe72010dc8398536d"
+          },
+          "ABCDEFGHIJKLMNOPQR": {
+            "prefill_m_cycles": [
+              568580,
+              52670,
+              52673,
+              52661,
+              52668,
+              52672,
+              52671,
+              52666,
+              52680,
+              52668,
+              52663,
+              52667,
+              52672,
+              52668,
+              52664,
+              52671,
+              52684,
+              8023080
+            ],
+            "start_to_first_s": 10.063,
+            "steady_s": 7.739,
+            "device_ids": [
+              371,
+              838,
+              372,
+              261,
+              337,
+              381,
+              334,
+              271,
+              524,
+              116,
+              454,
+              261,
+              551,
+              625,
+              405,
+              46,
+              423,
+              316,
+              258,
+              797,
+              747,
+              258,
+              476,
+              580
+            ],
+            "text": "urning for the royal court,\" the old man said. It was a place where a girl named",
+            "vram_sha256": "262beb52179fdba46a8119f8bcef231f5e4f69ef5053924a21686b33f8cd72ba"
+          },
+          "Mia held a key": {
+            "prefill_m_cycles": [
+              574502,
+              52670,
+              52671,
+              52667,
+              52686,
+              7987984
+            ],
+            "start_to_first_s": 8.874,
+            "steady_s": 7.631,
+            "device_ids": [
+              46,
+              309,
+              1001,
+              749,
+              121,
+              703,
+              286,
+              115,
+              261,
+              835,
+              454,
+              312,
+              405,
+              46,
+              543,
+              584,
+              280,
+              350,
+              258,
+              755,
+              713,
+              801,
+              46,
+              294
+            ],
+            "text": ". \"This key opens the door,\" she said. Mia smiled and felt a warm glow inside.\n\n",
+            "vram_sha256": "7b46990e82ab13d78c45e4808dca3ab00a4f14445af81db0a8a222e46b20cce4"
+          },
+          "Leo found a map": {
+            "prefill_m_cycles": [
+              573222,
+              52665,
+              52669,
+              52689,
+              7812425
+            ],
+            "start_to_first_s": 8.607,
+            "steady_s": 7.63,
+            "device_ids": [
+              343,
+              275,
+              260,
+              278,
+              258,
+              737,
+              490,
+              46,
+              289,
+              739,
+              275,
+              260,
+              398,
+              278,
+              258,
+              490,
+              737,
+              298,
+              258,
+              834,
+              46,
+              294,
+              773,
+              258
+            ],
+            "text": " that led to a hidden treasure. The map led him to a treasure hidden in a cave.\n\nWith a",
+            "vram_sha256": "1ac471c9756b076d731598036f7e7432c2ef2b98a7735920286b278d487ab6b0"
+          },
+          "The alien said": {
+            "prefill_m_cycles": [
+              563833,
+              52688,
+              7812443
+            ],
+            "start_to_first_s": 8.406,
+            "steady_s": 7.632,
+            "device_ids": [
+              44,
+              309,
+              667,
+              516,
+              329,
+              264,
+              893,
+              280,
+              554,
+              101,
+              46,
+              289,
+              1023,
+              687,
+              542,
+              386,
+              388,
+              592,
+              554,
+              104,
+              499,
+              289,
+              476,
+              509
+            ],
+            "text": ", \"You can be free and wise. The alien will grant you one wish.\" The girl thought",
+            "vram_sha256": "72bb61f2e2cde6674ee863cfe3939a402de37549ba0e139a5b243ec802e5f405"
+          },
+          "In a magic garden": {
+            "prefill_m_cycles": [
+              579603,
+              52667,
+              52690,
+              7882665
+            ],
+            "start_to_first_s": 8.674,
+            "steady_s": 7.637,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              997,
+              877,
+              278,
+              914,
+              116,
+              46,
+              367,
+              914,
+              788,
+              831,
+              44,
+              831,
+              44,
+              280,
+              775,
+              258,
+              652,
+              914,
+              936,
+              46
+            ],
+            "text": ", a girl named Alice loved to paint. She painted flowers, flowers, and even a big painting.",
+            "vram_sha256": "c49069abc667a51ef4de8c3dfba46c82c7b6cb211986f9216bb797b14420d0fb"
+          },
+          "A robot named Kim": {
+            "prefill_m_cycles": [
+              563840,
+              52670,
+              52682,
+              7900212
+            ],
+            "start_to_first_s": 8.724,
+            "steady_s": 7.643,
+            "device_ids": [
+              316,
+              671,
+              272,
+              298,
+              261,
+              292,
+              413,
+              46,
+              640,
+              877,
+              278,
+              671,
+              333,
+              310,
+              485,
+              46,
+              708,
+              450,
+              44,
+              312,
+              419,
+              258,
+              735,
+              879
+            ],
+            "text": " was playing in the park. Kim loved to play with her friends. One day, she found a strange rock",
+            "vram_sha256": "efd0bb8977487ff46aaaae8379c0c3402b4e3c7fdf6c2d730d3595a60eb08744"
+          }
+        }
+      },
+      "integer": {
+        "manifest": "cc6a1276b627f06e14d240002c856d82fb5fca75cf814fdd9b3b48b45781bda1",
+        "table": "ca821a625126ba5f14b79d795334379af0598556a060d341e1e404501b0b6d5f",
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 1.9583330462265085,
+            "top1": 0.5218374101881005,
+            "delta_ce_ci95": [
+              -0.08257725706211504,
+              -0.07733093010224072
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.3209050733074355,
+            "top1": 0.26858803584403,
+            "delta_ce_ci95": [
+              -0.20497523730685516,
+              -0.1715311361356623
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.234701509917685,
+            "top1": 0.4719060305158634,
+            "delta_ce_ci95": [
+              -0.1460113502341664,
+              -0.1297504281465185
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.9030593534882736,
+            "top1": 0.5318236861225478,
+            "delta_ce_ci95": [
+              -0.07166484711634478,
+              -0.06517932313251124
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.81002095981708,
+            "top1": 0.4,
+            "delta_ce_ci95": [
+              -0.1525982723352758,
+              0.1728972200161499
+            ],
+            "lower_ce_lanes": 12
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.922593760552005,
+            "top1": 0.3870967741935484,
+            "delta_ce_ci95": [
+              -0.05727765981250235,
+              0.30081388076803184
+            ],
+            "lower_ce_lanes": 9
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.088647597153992,
+            "top1": 0.492919921875,
+            "delta_ce_ci95": [
+              -0.05941628267862322,
+              -0.047965417546584815
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.4153919123187824,
+            "top1": 0.4361979166666667,
+            "delta_ce_ci95": [
+              -0.0848326269357757,
+              -0.04096450842410155
+            ],
+            "lower_ce_lanes": 36
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.280284501742246,
+            "top1": 0.4552408854166667,
+            "delta_ce_ci95": [
+              -0.08207014201773476,
+              -0.05545912302640047
+            ],
+            "lower_ce_lanes": 46
+          },
+          "later": {
+            "count": 18432,
+            "ce": 2.024768628957908,
+            "top1": 0.5054796006944444,
+            "delta_ce_ci95": [
+              -0.054897782892698005,
+              -0.04265390158589467
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.4131538896870457,
+            "top1": 0.42105263157894735,
+            "delta_ce_ci95": [
+              -0.5471763734772269,
+              0.1358735187462381
+            ],
+            "lower_ce_lanes": 9
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.5319138964238976,
+            "top1": 0.35714285714285715,
+            "delta_ce_ci95": [
+              -0.4182998525262061,
+              0.28856638230582965
+            ],
+            "lower_ce_lanes": 5
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0037370327787714,
+            "top1": 0.5128987630208334,
+            "delta_ce_ci95": [
+              -0.04717918538574083,
+              -0.03560764449733129
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.24783577559671,
+            "top1": 0.4654947916666667,
+            "delta_ce_ci95": [
+              -0.0748706260039398,
+              -0.019252831279009664
+            ],
+            "lower_ce_lanes": 34
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.1292974413130237,
+            "top1": 0.48388671875,
+            "delta_ce_ci95": [
+              -0.05240961694045499,
+              -0.029055625264583277
+            ],
+            "lower_ce_lanes": 42
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.961883563267353,
+            "top1": 0.5225694444444444,
+            "delta_ce_ci95": [
+              -0.04887857160277258,
+              -0.03465857317156901
+            ],
+            "lower_ce_lanes": 47
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 3.208871162162637,
+            "top1": 0.2830188679245283,
+            "delta_ce_ci95": [
+              -0.11811005852890608,
+              0.15978379384360522
+            ],
+            "lower_ce_lanes": 16
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 3.2320816287627587,
+            "top1": 0.28846153846153844,
+            "delta_ce_ci95": [
+              -0.11811005852890608,
+              0.16389702520405883
+            ],
+            "lower_ce_lanes": 16
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.7427239790721687,
+            "top1": 0.5646260579427084,
+            "delta_ce_ci95": [
+              -0.015350560831487345,
+              -0.010870055221068826
+            ],
+            "lower_ce_lanes": 45
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.158831678307193,
+            "top1": 0.2932501418037436,
+            "delta_ce_ci95": [
+              0.01808111827759759,
+              0.05716788276498787
+            ],
+            "lower_ce_lanes": 14
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 7,
+            "best_token": 0,
+            "mean_probability": 0.0209042951464653,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Kim",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.020023958757519722,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 5,
+            "best_token": 5,
+            "mean_probability": 0.12647104263305664,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Kim",
+              "Lily",
+              "Alex",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 7,
+            "best_token": 3,
+            "mean_probability": 0.15058325231075287,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Rita",
+              "Lily",
+              "Kim",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.06732617318630219,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.008482784032821655,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 3,
+            "best_token": 0,
+            "mean_probability": 0.0031940084882080555,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Alex",
+              "Alex",
+              "Leo",
+              "Alex",
+              "Alex",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.0008804809767752886,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Leo",
+              "Kim",
+              "Alice",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 9,
+            "best_token": 2,
+            "mean_probability": 0.20719675719738007,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 6,
+            "best_token": 0,
+            "mean_probability": 0.04706020653247833,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Lily",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 67,
+        "best_token": 10,
+        "mean_probability": 0.06521229592617601
+      }
+    },
+    "memory": {
+      "recipe": {
+        "freeze_projections": true,
+        "prompt_recall": true,
+        "recall_weight": 2.5,
+        "short_control": false,
+        "carry": true,
+        "openings": true,
+        "steps": 400,
+        "interval": 100,
+        "lr": 0.00012,
+        "seed": 73
+      },
+      "selected": 300,
+      "curve": [
+        {
+          "short": {
+            "first": 2.4532289505004883,
+            "first4": 2.3904359340667725,
+            "all": 2.127678871154785
+          },
+          "long": {
+            "first": 2.249159336090088,
+            "first4": 2.14727520942688,
+            "all": 2.04606032371521
+          },
+          "control": {
+            "first": 4.362881660461426,
+            "first4": 3.320737361907959,
+            "all": 1.8765318393707275
+          },
+          "score": 2.177862584590912,
+          "stream": 1.7326393127441406,
+          "step": 0
+        },
+        {
+          "short": {
+            "first": 2.406329393386841,
+            "first4": 2.3515026569366455,
+            "all": 2.0993528366088867
+          },
+          "long": {
+            "first": 2.2210094928741455,
+            "first4": 2.1273365020751953,
+            "all": 2.028137683868408
+          },
+          "control": {
+            "first": 4.348720550537109,
+            "first4": 3.257239818572998,
+            "all": 1.8656235933303833
+          },
+          "score": 2.151582419872284,
+          "stream": 1.7321199178695679,
+          "step": 100
+        },
+        {
+          "short": {
+            "first": 2.38560152053833,
+            "first4": 2.3341176509857178,
+            "all": 2.085646629333496
+          },
+          "long": {
+            "first": 2.2022135257720947,
+            "first4": 2.1155219078063965,
+            "all": 2.0146663188934326
+          },
+          "control": {
+            "first": 4.3672003746032715,
+            "first4": 3.271024703979492,
+            "all": 1.8582077026367188
+          },
+          "score": 2.1374881267547607,
+          "stream": 1.728339672088623,
+          "step": 200
+        },
+        {
+          "short": {
+            "first": 2.387707233428955,
+            "first4": 2.3212926387786865,
+            "all": 2.0780441761016846
+          },
+          "long": {
+            "first": 2.2001237869262695,
+            "first4": 2.111053943634033,
+            "all": 2.0090627670288086
+          },
+          "control": {
+            "first": 4.375973701477051,
+            "first4": 3.260854721069336,
+            "all": 1.8563400506973267
+          },
+          "score": 2.1298633813858032,
+          "stream": 1.729142665863037,
+          "step": 300
+        },
+        {
+          "short": {
+            "first": 2.376957654953003,
+            "first4": 2.322971820831299,
+            "all": 2.0809717178344727
+          },
+          "long": {
+            "first": 2.202665090560913,
+            "first4": 2.1147401332855225,
+            "all": 2.0139167308807373
+          },
+          "control": {
+            "first": 4.369763374328613,
+            "first4": 3.2548162937164307,
+            "all": 1.8551278114318848
+          },
+          "score": 2.133150100708008,
+          "stream": 1.724570393562317,
+          "step": 400
+        }
+      ],
+      "original_flags": {
+        "freeze_projections": true,
+        "prompt_recall": true,
+        "recall_weight": 2.5,
+        "short_control": false,
+        "carry": true,
+        "openings": true,
+        "steps": 400,
+        "interval": 100,
+        "lr": 0.00012,
+        "seed": 73
+      },
+      "device": {
+        "rom_sha256": "95df897e2316c31e059f9b4317ee19f9e1ec48741462067fe0c0f7683e5581df",
+        "mean_prefill_s": 8.264288330078125,
+        "mean_start_to_first_s": 8.7972,
+        "mean_steady_s": 7.6533999999999995,
+        "stress_18_prefill_s": 8.997323989868164,
+        "mean_12_prefill_s": 8.259222269058228,
+        "mean_12_steady_s": 7.64825,
+        "prompts": {
+          "Deep in the forest": {
+            "prefill_m_cycles": [
+              573778,
+              52668,
+              52669,
+              52667,
+              52695,
+              7917762
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.657,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              543,
+              263,
+              392,
+              401,
+              907,
+              46,
+              367,
+              316,
+              909,
+              952,
+              372,
+              725,
+              343,
+              312,
+              285,
+              410,
+              394,
+              839,
+              329,
+              286
+            ],
+            "text": ", a girl named Mia wandered alone. She was searching for something that she might not have been",
+            "vram_sha256": "c5b4d217c82a023d923afbe952e713239b1ca86eb9876a9af7145f821bd57631"
+          },
+          "The ancient dragon": {
+            "prefill_m_cycles": [
+              567343,
+              52669,
+              52661,
+              52693,
+              7917769
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.649,
+            "device_ids": [
+              796,
+              994,
+              44,
+              641,
+              559,
+              713,
+              272,
+              333,
+              554,
+              100,
+              313,
+              46,
+              309,
+              667,
+              655,
+              107,
+              261,
+              424,
+              319,
+              104,
+              454,
+              326,
+              405,
+              46
+            ],
+            "text": " appeared, its eyes glowing with wisdom. \"You seek the truth,\" it said.",
+            "vram_sha256": "49cfe4c826fe61e2aa92b205ac995b06a4435e79261f616a7b6b90a5cba1188a"
+          },
+          "The wizard cast": {
+            "prefill_m_cycles": [
+              567271,
+              52667,
+              52669,
+              52671,
+              52681,
+              7987995
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.662,
+            "device_ids": [
+              258,
+              375,
+              710,
+              299,
+              495,
+              46,
+              309,
+              654,
+              502,
+              388,
+              554,
+              104,
+              372,
+              436,
+              326,
+              598,
+              44,
+              641,
+              842,
+              315,
+              446,
+              111,
+              272,
+              46
+            ],
+            "text": " a spell of light. \"What do you wish for?\" it asked, its voice echoing.",
+            "vram_sha256": "9ce6ab7b97507ccfc3ffa62330b45b9af4e9bc4830280fd6591eaefc1a72bb88"
+          },
+          "The robot opened": {
+            "prefill_m_cycles": [
+              576071,
+              52691,
+              7847539
+            ],
+            "start_to_first_s": 8.573,
+            "steady_s": 7.64,
+            "device_ids": [
+              641,
+              559,
+              280,
+              350,
+              258,
+              755,
+              694,
+              298,
+              641,
+              402,
+              46,
+              423,
+              316,
+              370,
+              692,
+              326,
+              430,
+              257,
+              593,
+              388,
+              278,
+              258,
+              797,
+              747
+            ],
+            "text": " its eyes and felt a warmth in its heart. It was as if it could take you to a place where",
+            "vram_sha256": "cdbc5828244460ba511bdd3def4a5725efdd0ddd5bc9efa0a0e48898f3eda50a"
+          },
+          "A spaceship landed": {
+            "prefill_m_cycles": [
+              577480,
+              52666,
+              52671,
+              52666,
+              52669,
+              52685,
+              7900206
+            ],
+            "start_to_first_s": 8.941,
+            "steady_s": 7.659,
+            "device_ids": [
+              298,
+              261,
+              653,
+              46,
+              289,
+              271,
+              759,
+              316,
+              743,
+              496,
+              362,
+              418,
+              115,
+              111,
+              661,
+              756,
+              46,
+              354,
+              630,
+              278,
+              655,
+              261,
+              601,
+              523
+            ],
+            "text": " in the sky. The crew was scared but also excited. They wanted to see the stars up",
+            "vram_sha256": "90ac2d310a80cc13b53427d77ebfe01c7272aad41b0e8fee4c7be20a45e4e2f9"
+          },
+          "Q": {
+            "prefill_m_cycles": [
+              8331835
+            ],
+            "start_to_first_s": 8.071,
+            "steady_s": 7.606,
+            "device_ids": [
+              117,
+              520,
+              538,
+              46,
+              354,
+              364,
+              278,
+              403,
+              107,
+              561,
+              46,
+              354,
+              733,
+              278,
+              358,
+              585,
+              385,
+              880,
+              447,
+              278,
+              574,
+              101,
+              258,
+              698
+            ],
+            "text": "uestion. They had to work together. They decided to use their powers to create a new",
+            "vram_sha256": "3d3ebe8e1ec8a057de465be27ef7128d592d0e31d3741241ccbe0c12a9d60acc"
+          },
+          "ABCDEFGHIJKLMNOPQR": {
+            "prefill_m_cycles": [
+              568580,
+              52670,
+              52673,
+              52661,
+              52674,
+              52664,
+              52666,
+              52669,
+              52683,
+              52668,
+              52663,
+              52669,
+              52666,
+              52668,
+              52668,
+              52668,
+              52689,
+              8023079
+            ],
+            "start_to_first_s": 10.063,
+            "steady_s": 7.721,
+            "device_ids": [
+              371,
+              838,
+              372,
+              261,
+              964,
+              44,
+              261,
+              637,
+              337,
+              600,
+              454,
+              261,
+              393,
+              97,
+              1013,
+              46,
+              289,
+              271,
+              759,
+              922,
+              260,
+              588,
+              261,
+              886
+            ],
+            "text": "urning for the storm, the sun rose,\" the sea sparkled. The crew gathered around the fi",
+            "vram_sha256": "38da35a88a9f68581bb6b56f03249caf675db212aa47381c40caba332e001200"
+          },
+          "Mia held a key": {
+            "prefill_m_cycles": [
+              574502,
+              52670,
+              52672,
+              52662,
+              52693,
+              7935333
+            ],
+            "start_to_first_s": 8.824,
+            "steady_s": 7.642,
+            "device_ids": [
+              298,
+              310,
+              771,
+              44,
+              258,
+              749,
+              121,
+              278,
+              261,
+              749,
+              121,
+              46,
+              294,
+              773,
+              258,
+              380,
+              666,
+              44,
+              312,
+              861,
+              261,
+              835,
+              46,
+              571
+            ],
+            "text": " in her hand, a key to the key.\n\nWith a smile, she opened the door. In",
+            "vram_sha256": "61623f84370bfd14602e4054485a2a8cebed2228f9fcd7871970d2342d5fb857"
+          },
+          "Leo found a map": {
+            "prefill_m_cycles": [
+              573220,
+              52670,
+              52667,
+              52688,
+              7865095
+            ],
+            "start_to_first_s": 8.657,
+            "steady_s": 7.641,
+            "device_ids": [
+              343,
+              275,
+              260,
+              278,
+              258,
+              737,
+              490,
+              46,
+              289,
+              739,
+              364,
+              258,
+              652,
+              309,
+              88,
+              34,
+              382,
+              326,
+              46,
+              294,
+              284,
+              739,
+              322,
+              772
+            ],
+            "text": " that led to a hidden treasure. The map had a big \"X\" on it.\n\nThe map showed",
+            "vram_sha256": "2429690e80207278181629241a621a9ddcf0cbfa327b672e5ee6b5ea33a9e1cc"
+          },
+          "The alien said": {
+            "prefill_m_cycles": [
+              563831,
+              52691,
+              7812443
+            ],
+            "start_to_first_s": 8.406,
+            "steady_s": 7.635,
+            "device_ids": [
+              44,
+              309,
+              667,
+              839,
+              258,
+              950,
+              800,
+              334,
+              645,
+              428,
+              377,
+              294,
+              284,
+              1023,
+              584,
+              280,
+              864,
+              475,
+              293,
+              479,
+              98,
+              121,
+              101,
+              46
+            ],
+            "text": ", \"You have a special gift!\"\n\nThe alien smiled and waved goodbye.",
+            "vram_sha256": "e1244acf96e7b2e2368eeccaa061f8eff310f5c772227757ad3a78bef703da54"
+          },
+          "In a magic garden": {
+            "prefill_m_cycles": [
+              579603,
+              52666,
+              52685,
+              7847543
+            ],
+            "start_to_first_s": 8.64,
+            "steady_s": 7.628,
+            "device_ids": [
+              44,
+              258,
+              476,
+              580,
+              997,
+              877,
+              278,
+              914,
+              116,
+              46,
+              367,
+              470,
+              260,
+              299,
+              831,
+              280,
+              259,
+              272,
+              46,
+              708,
+              450,
+              44,
+              312,
+              419
+            ],
+            "text": ", a girl named Alice loved to paint. She dreamed of flowers and sing. One day, she found",
+            "vram_sha256": "7165025d3d4421c26b32882bcb2e15be9d7a56dc1771feb27e4425fdf0548a89"
+          },
+          "A robot named Kim": {
+            "prefill_m_cycles": [
+              563840,
+              52668,
+              52688,
+              7882652
+            ],
+            "start_to_first_s": 8.707,
+            "steady_s": 7.639,
+            "device_ids": [
+              316,
+              671,
+              272,
+              298,
+              261,
+              292,
+              413,
+              46,
+              367,
+              877,
+              278,
+              671,
+              280,
+              671,
+              333,
+              310,
+              485,
+              46,
+              708,
+              450,
+              44,
+              312,
+              419,
+              258
+            ],
+            "text": " was playing in the park. She loved to play and play with her friends. One day, she found a",
+            "vram_sha256": "8545bebe8abbbbfc5678cdeeca848368597e9c972d3733dca6678f1ea20f1ec3"
+          }
+        }
+      },
+      "integer": {
+        "manifest": "10ef430fed216a8fbd920aac4ef8e70dd4decba63e59a6b877c22697b6969d6d",
+        "table": "e4191e9d6d2e7a12ded34d512a250272019f4fb47d416c2e08dfc3944c444399",
+        "typed": {
+          "all": {
+            "count": 99096,
+            "ce": 1.965413704207846,
+            "top1": 0.5202228142407362,
+            "delta_ce_ci95": [
+              -0.07580333284160387,
+              -0.06985219478884785
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 4129,
+            "ce": 3.3441609091107196,
+            "top1": 0.2664083313150884,
+            "delta_ce_ci95": [
+              -0.17985079708564902,
+              -0.14939544453915743
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first4": {
+            "count": 16516,
+            "ce": 2.2504750537059093,
+            "top1": 0.46851537902639867,
+            "delta_ce_ci95": [
+              -0.13010187201430098,
+              -0.11417227566697007
+            ],
+            "lower_ce_lanes": 48
+          },
+          "later": {
+            "count": 82580,
+            "ce": 1.9084014343082334,
+            "top1": 0.5305643012836038,
+            "delta_ce_ci95": [
+              -0.06624101196142243,
+              -0.06001174831143522
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 45,
+            "ce": 2.7225903772645528,
+            "top1": 0.4222222222222222,
+            "delta_ce_ci95": [
+              -0.13747632653138223,
+              0.015550947421479203
+            ],
+            "lower_ce_lanes": 16
+          },
+          "lookup_content": {
+            "count": 31,
+            "ce": 2.811425984386475,
+            "top1": 0.41935483870967744,
+            "delta_ce_ci95": [
+              -0.1168959047261563,
+              0.11088034593357307
+            ],
+            "lower_ce_lanes": 12
+          }
+        },
+        "fixed_6": {
+          "all": {
+            "count": 24576,
+            "ce": 2.088937987296561,
+            "top1": 0.4944661458333333,
+            "delta_ce_ci95": [
+              -0.059662037261711924,
+              -0.047149888575440356
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.415197328036863,
+            "top1": 0.4348958333333333,
+            "delta_ce_ci95": [
+              -0.08365858977050981,
+              -0.04278744500076366
+            ],
+            "lower_ce_lanes": 42
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.286912904711218,
+            "top1": 0.4580078125,
+            "delta_ce_ci95": [
+              -0.07486725036227947,
+              -0.04973853172514652
+            ],
+            "lower_ce_lanes": 46
+          },
+          "later": {
+            "count": 18432,
+            "ce": 2.0229463481583414,
+            "top1": 0.5066189236111112,
+            "delta_ce_ci95": [
+              -0.05615240301975496,
+              -0.044812404749461736
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 19,
+            "ce": 2.409053941698451,
+            "top1": 0.42105263157894735,
+            "delta_ce_ci95": [
+              -0.4444070236890523,
+              0.031854098208509984
+            ],
+            "lower_ce_lanes": 10
+          },
+          "lookup_content": {
+            "count": 14,
+            "ce": 2.4023655030344213,
+            "top1": 0.35714285714285715,
+            "delta_ce_ci95": [
+              -0.5338845360348932,
+              0.09795534789203277
+            ],
+            "lower_ce_lanes": 7
+          }
+        },
+        "fixed_12": {
+          "all": {
+            "count": 24576,
+            "ce": 2.0068259516896885,
+            "top1": 0.5109049479166666,
+            "delta_ce_ci95": [
+              -0.043638869150945905,
+              -0.03329654187055675
+            ],
+            "lower_ce_lanes": 48
+          },
+          "first": {
+            "count": 1536,
+            "ce": 2.2575590903742024,
+            "top1": 0.4615885416666667,
+            "delta_ce_ci95": [
+              -0.06163793064992857,
+              -0.01532848882344015
+            ],
+            "lower_ce_lanes": 34
+          },
+          "first4": {
+            "count": 6144,
+            "ce": 2.132262568115071,
+            "top1": 0.4856770833333333,
+            "delta_ce_ci95": [
+              -0.05001578584678981,
+              -0.026097809929214427
+            ],
+            "lower_ce_lanes": 40
+          },
+          "later": {
+            "count": 18432,
+            "ce": 1.9650137462145614,
+            "top1": 0.5193142361111112,
+            "delta_ce_ci95": [
+              -0.04454498284971703,
+              -0.03208489139739992
+            ],
+            "lower_ce_lanes": 48
+          },
+          "prompt_content": {
+            "count": 53,
+            "ce": 3.0474572150774724,
+            "top1": 0.3584905660377358,
+            "delta_ce_ci95": [
+              -0.32743388066045576,
+              0.035225084668185414
+            ],
+            "lower_ce_lanes": 23
+          },
+          "lookup_content": {
+            "count": 52,
+            "ce": 3.071199808269739,
+            "top1": 0.34615384615384615,
+            "delta_ce_ci95": [
+              -0.32767547619506354,
+              0.04068298164328386
+            ],
+            "lower_ce_lanes": 23
+          }
+        },
+        "continuous": {
+          "all": {
+            "count": 98304,
+            "ce": 1.7455433547683044,
+            "top1": 0.5645039876302084,
+            "delta_ce_ci95": [
+              -0.01255368942026361,
+              -0.008181336678173513
+            ],
+            "lower_ce_lanes": 45
+          },
+          "distant": {
+            "count": 1763,
+            "ce": 3.095117970913474,
+            "top1": 0.31083380601247873,
+            "delta_ce_ci95": [
+              -0.04186657886408082,
+              -0.00988586387992649
+            ],
+            "lower_ce_lanes": 33
+          }
+        }
+      },
+      "names": {
+        "count": 90,
+        "names": [
+          "Mia",
+          "Leo",
+          "Alex",
+          "Kim",
+          "Samuel",
+          "Rita",
+          "Lily",
+          "Alice",
+          "Maria"
+        ],
+        "cases": [
+          {
+            "prompt": "One day, {} went",
+            "forced": " to the park. There,",
+            "best_name": 7,
+            "best_token": 0,
+            "mean_probability": 0.016836397349834442,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Lily",
+              "Alice",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "One day, {} was",
+            "forced": " walking through the forest. Suddenly,",
+            "best_name": 9,
+            "best_token": 0,
+            "mean_probability": 0.027513209730386734,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "My name is {}.",
+            "forced": " I am a robot.\"\n\n\"Hello,",
+            "best_name": 5,
+            "best_token": 4,
+            "mean_probability": 0.1104624792933464,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Alex",
+              "Kim",
+              "Lily",
+              "Alex",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "This is {}.",
+            "forced": " Everyone smiled and said, \"Hello,",
+            "best_name": 7,
+            "best_token": 3,
+            "mean_probability": 0.13903659582138062,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Rita",
+              "Lily",
+              "Kim",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "Hello, {}!",
+            "forced": " Welcome to the team!\"\n\n\"Thank you,\" said",
+            "best_name": 8,
+            "best_token": 0,
+            "mean_probability": 0.10347127169370651,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Kim"
+            ]
+          },
+          {
+            "prompt": "It was {} who",
+            "forced": " found the key. The key was shiny and gold. Then",
+            "best_name": 7,
+            "best_token": 0,
+            "mean_probability": 0.029299356043338776,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Mia",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Mia"
+            ]
+          },
+          {
+            "prompt": "Today, {} saw",
+            "forced": " a little dog. The dog wagged its tail and ran to",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.006693313363939524,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Alex",
+              "Alex",
+              "Leo",
+              "Lily",
+              "Alex",
+              "Leo"
+            ]
+          },
+          {
+            "prompt": "Then {} said",
+            "forced": ", \"I have an idea!\"\n\n\"What is it?\" they asked",
+            "best_name": 5,
+            "best_token": 0,
+            "mean_probability": 0.0014326355885714293,
+            "predictions": [
+              "Leo",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Leo",
+              "Leo",
+              "Kim",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "Once, {} ran",
+            "forced": " into the woods. The trees were tall and dark, but",
+            "best_name": 9,
+            "best_token": 4,
+            "mean_probability": 0.2497260868549347,
+            "predictions": [
+              "Mia",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Rita",
+              "Lily",
+              "Alice",
+              "Maria"
+            ]
+          },
+          {
+            "prompt": "At last, {} was",
+            "forced": " home. Everyone was happy to see",
+            "best_name": 4,
+            "best_token": 0,
+            "mean_probability": 0.04821451008319855,
+            "predictions": [
+              "Kim",
+              "Leo",
+              "Alex",
+              "Kim",
+              "Samuel",
+              "Kim",
+              "Kim",
+              "Kim",
+              "Kim"
+            ]
+          }
+        ],
+        "best_name": 65,
+        "best_token": 11,
+        "mean_probability": 0.07326858558226376
+      }
+    }
+  },
+  "validation": "35e05752d811793dbd70cff54c1e76669d5ec6bf6d913bb5687990e8bb65662a",
+  "samples": {
+    "typed": "bf1c9db39be6c31b8815fc8800935bbe5c3dc890db63cb297a71d3a2f64a9894",
+    "fixed_6": "9f0e07214c8c6362119455dc47294c02de58e98f8be360643f2f2808b4375ec4",
+    "fixed_12": "aebba4b021ea2d5c4a6581c7cad6c7737f7952b8829982fadc20d94418dcff9b",
+    "continuous": "fa474e33efa75490221299911063a5469f7c486b86fb0b0c35d44ce2e687bf20"
+  }
+}

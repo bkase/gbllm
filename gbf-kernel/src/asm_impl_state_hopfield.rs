@@ -1324,6 +1324,118 @@ fn emit_reader_read_o(asm: &mut ModelAsm, plan: &StateRomPlan, rd: usize) {
     call_hop(asm, plan, e_apply_o(rd, hop.n_readers()));
 }
 
+/// For the first *non-final* id the whole input state is known. Only the
+/// recurrence, one KV write and the UI's router telemetry survive the pass.
+/// Keep the normal recurrence and ring writer, and tabulate the intervening
+/// pure function of the id. A single-id prompt still needs the full logits.
+pub(crate) struct FirstWrite {
+    kv_bytes: usize,
+    routes: usize,
+    rows_per_bank: usize,
+    pub(crate) banks: usize,
+}
+
+impl FirstWrite {
+    pub(crate) fn plan(model: &IntStateLoweredModel, used: usize) -> Option<Self> {
+        let hop = model.hopfield.as_ref()?;
+        let kv_bytes = hop.geometry.key_bytes() + hop.geometry.val_dim;
+        let routes = hop.write_after_block + 1;
+        if !model.topology.is_moe() || routes > super::UI_TEL_MAX_BLOCKS {
+            return None;
+        }
+        let rows_per_bank = BANK_BYTES / (kv_bytes + routes);
+        let banks = model.topology.vocab.div_ceil(rows_per_bank);
+        // Never trade away a generated head tile or enlarge the cartridge.
+        (used + banks <= used.next_power_of_two().min(512)).then_some(Self {
+            kv_bytes,
+            routes,
+            rows_per_bank,
+            banks,
+        })
+    }
+
+    pub(crate) fn build(
+        &self,
+        model: &IntStateLoweredModel,
+        learned: Option<&crate::asm_impl_shell::PromptTable>,
+    ) -> Vec<Vec<u8>> {
+        let mut banks = vec![Vec::new(); self.banks];
+        for id in 0..model.topology.vocab {
+            let mut ring = model.new_hopfield_state();
+            let trace = model.step(id, &mut model.zero_state(), ring.as_mut());
+            let write = trace.hopfield.expect("Hopfield").write.expect("one write");
+            let bank = &mut banks[id / self.rows_per_bank];
+            if let Some(table) = learned {
+                let (keys, values) = table.row(id);
+                bank.extend_from_slice(keys);
+                bank.extend(values.iter().map(|&x| x as u8));
+            } else {
+                bank.extend(write.k_bits);
+                bank.extend(write.v_i8.into_iter().map(|x| x as u8));
+            }
+            // UI route hints always describe the cold token projection.
+            bank.extend(
+                trace.selected_experts[..self.routes]
+                    .iter()
+                    .map(|&x| x as u8),
+            );
+        }
+        banks
+    }
+
+    pub(crate) fn emit(&self, asm: &mut ModelAsm, bank0: u16, hw: HopfieldWram, sh: ShellWram) {
+        asm.label("hop_first_token");
+        asm.call("advance_state");
+        // Divide the u16 id by the number of whole records per bank.
+        // ADD HL,BC sets carry exactly when the subtraction did not borrow.
+        a_from(asm, S_INPUT_ADDR);
+        ld_rr(asm, Reg8::L, RA);
+        a_from(asm, S_INPUT_HI_ADDR);
+        ld_rr(asm, Reg8::H, RA);
+        ld16(asm, Reg16Data::DE, bank0 - 1);
+        ld16(
+            asm,
+            Reg16Data::BC,
+            0u16.wrapping_sub(self.rows_per_bank as u16),
+        );
+        asm.label("first_bank");
+        inc16(asm, Reg16Data::DE);
+        asm.i(Instr::AddHl { src: Reg16Data::BC });
+        asm.jr(Some(Cond::C), "first_bank");
+        ld16(asm, Reg16Data::BC, self.rows_per_bank as u16);
+        asm.i(Instr::AddHl { src: Reg16Data::BC });
+        ld_rr(asm, RA, Reg8::E);
+        a_to(asm, super::MBC5_ROMB0);
+        ld_rr(asm, RA, Reg8::D);
+        a_to(asm, super::MBC5_ROMB1);
+
+        // HL = $4000 + remainder * record size. No record straddles banks.
+        ld_rr(asm, Reg8::B, Reg8::H);
+        ld_rr(asm, Reg8::C, Reg8::L);
+        let stride = self.kv_bytes + self.routes;
+        for bit in (0..stride.ilog2()).rev() {
+            add_hl_hl(asm, 1);
+            if stride & (1 << bit) != 0 {
+                asm.i(Instr::AddHl { src: Reg16Data::BC });
+            }
+        }
+        ld16(asm, Reg16Data::BC, CHUNK_ENTRY);
+        asm.i(Instr::AddHl { src: Reg16Data::BC });
+        // k_bits and vr are contiguous. copy_bytes advances HL.
+        ld16(asm, Reg16Data::DE, hw.k_bits);
+        ld_r_imm(asm, Reg8::B, self.kv_bytes as u8);
+        asm.call("copy_bytes");
+        for block in 0..self.routes {
+            ld_a_ind(asm, Reg16Addr::Hli);
+            a_to(asm, sh.ui_tel_experts() + block as u16);
+        }
+        a_to(asm, super::S_EXPERT_SEL_ADDR);
+        ld_r_imm(asm, RA, self.routes as u8);
+        a_to(asm, sh.ui_tel_routed());
+        asm.jp(None, "hop_insert");
+    }
+}
+
 /// ROM0 routines: the runtime-row projection matvecs, the shared forward
 /// prefix (state stage + blocks `0..=write_after_block` + writer K/V), and
 /// the prompt-prefill token entry (prefix + insert only).
@@ -1389,6 +1501,7 @@ pub(crate) fn emit_hopfield_rom0_routines(asm: &mut ModelAsm, plan: &StateRomPla
     // does), and return without reads, later blocks, head or sampler.
     asm.label("hop_prefill_token");
     asm.call("hop_prefix");
+    asm.label("hop_insert");
     call_hop(asm, plan, E_WRITE);
     ret(asm);
 }

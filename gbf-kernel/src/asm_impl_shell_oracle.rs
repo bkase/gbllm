@@ -1,35 +1,13 @@
-//! "Pocket Oracle" presentation layer for the typed subword shell
-//! (`build_state_subword_shell_rom`). Design: `experiments/vsa-memory/
-//! ui_ux_fable_design.md` (layout, tiles, choreography) and
-//! `experiments/vsa-memory/ui_ux_arch_spec.md` (16 Hz ordinary-stack service,
-//! bounded HBlank/VBlank commits).
+//! Pocket Oracle subword cartridge display.
 //!
-//! # Hardware layers
-//!
-//! - **BG map `$9800` = the story page.** A framed page; story text lives in
-//!   BG rows `1..` at columns `1..=18` ([`ORACLE_STORY_COLS`] wide). The typed
-//!   prompt and the generated continuation share one word-wrapped layout
-//!   ([`oracle_story_layout`] is the normative host mirror).
-//! - **Window map `$9C00` = the drawer.** Typing: the 4x19 keyboard panel at
-//!   `WY = 96`. Computing / THE END: the neural console at `WY = 88`. The
-//!   drawer slides by rewriting `WY` once per frame; the LCD is turned off
-//!   exactly once, at boot.
-//! - **OAM = the cast.** Tok (0..=3), the writing caret (4), five thought
-//!   sparks (5..=9, one per routed MoE block), a token-landing burst
-//!   (10..=13), the keyboard bracket (14) and eight THE END stars (15..=22).
-//!
-//! # Clocks
-//!
-//! Idle typing / THE END / transitions run on the 60 Hz frame clock inside
-//! `ui_frame` (one VBlank per idle hit, preserving the one-poll-per-frame
-//! JOYP contract). During model compute the DMG timer free-runs at 16 Hz with
-//! `IE = IME = 0`; ordinary-stack checkpoints in the forward pass
-//! (`emit_ui_poll`) call the ROM0 `ui_tick` service when `IF.2` is pending.
-//! The service writes palettes every beat and at most one bounded HBlank /
-//! VBlank poke (<= 2 OAM bytes or <= 3 VRAM bytes) per beat. It never waits
-//! for VBlank, never touches ROM/RAM bank registers, SP-relative data, model
-//! tensors, the Hopfield ring, `EXPERT_SEL` or the RNG: it only reads
-//! telemetry bytes published by the forward pass.
+//! Boot draws an original four-shade title before restoring the normal font.
+//! The page retains the 18-column host wrap contract. The window holds the
+//! keyboard or two progress rails. Only the caret follows text during generation.
+//! The 16 Hz ROM0 service updates the lower rail via bounded PPU writes.
+//! The upper rail advances at prompt and generated-token boundaries in VBlank.
+
+#[path = "asm_impl_shell_oracle/orbit.rs"]
+mod orbit;
 
 use std::collections::BTreeMap;
 
@@ -53,6 +31,8 @@ pub const ORACLE_LINE_MAX: u8 = 10;
 pub const ORACLE_STORY_CHECK_ROWS: u8 = 12;
 /// Window tile map base (drawer).
 pub const ORACLE_WINDOW_MAP: u16 = 0x9C00;
+/// First character of the phase indicator in the console window.
+pub const ORACLE_PHASE_ADDR: u16 = ORACLE_WINDOW_MAP + 32 + 2;
 /// Window row of the first keyboard row while typing.
 pub const ORACLE_KB_WINDOW_ROW: u8 = 1;
 /// Typed newlines are accepted only while the prompt is on lines `< this`.
@@ -66,6 +46,8 @@ pub const ORACLE_PHASE_TYPING: u8 = 0;
 pub const ORACLE_PHASE_READING: u8 = 1;
 pub const ORACLE_PHASE_WRITING: u8 = 2;
 pub const ORACLE_PHASE_DONE: u8 = 3;
+/// Cold launch only. Returns to typing automatically or on a button press.
+pub const ORACLE_PHASE_TITLE: u8 = 4;
 /// Caret OAM entry.
 pub const ORACLE_CARET_OAM: u16 = 0xFE10;
 /// Typing / console `WY`.
@@ -79,154 +61,38 @@ pub const ORACLE_WY_CONSOLE: u8 = 88;
 const T_TL: u8 = 0x00;
 const T_T: u8 = 0x01;
 const T_TR: u8 = 0x02;
-const T_L: u8 = 0x03;
-const T_R: u8 = 0x04;
-const T_BL: u8 = 0x05;
-const T_B: u8 = 0x06;
-const T_BR: u8 = 0x07;
 const T_TAB_L: u8 = 0x08;
 const T_TAB_R: u8 = 0x09;
-const T_SOCKET: u8 = 0x0B;
-const T_ICON_MEM: u8 = 0x0C;
-const T_ICON_ZAP: u8 = 0x0D;
-const T_CAP_R: u8 = 0x0E;
 const T_FILL0: u8 = 0x10;
 const T_FILL8: u8 = 0x18;
-const T_CRY_TL: u8 = 0x19;
-const T_CRY_TR: u8 = 0x1A;
-const T_CRY_BL: u8 = 0x1B;
-const T_CRY_BR: u8 = 0x1C;
-
 const S_TOK_OPEN: u8 = 0x80;
 const S_TOK_BLINK: u8 = 0x81;
-const S_TOK_HAPPY: u8 = 0x82;
 const S_TOK_READ: u8 = 0x83;
-const S_TOK_VISOR: u8 = 0x84;
-const S_TOK_SCAN_A: u8 = 0x85;
-const S_TOK_SCAN_B: u8 = 0x86;
 const S_TOK_BODY: u8 = 0x87;
-const S_TOK_CHEER: u8 = 0x88;
 const S_CARET: u8 = 0x89;
-const S_SPARK: u8 = 0x8B;
-const S_TWINKLE: u8 = 0x8C;
 const S_BRACKET: u8 = 0x8E;
 
+// Low-contrast rails and registration marks leave the text at full contrast.
 const BG_TILE_ROWS: &[(u8, [u8; 16])] = &[
     (
-        0x00,
-        hex16("00 00 00 00 0F 0F 10 1F 20 30 20 30 20 30 20 30"),
+        T_TL,
+        hex16("00 00 00 00 00 00 1F 00 10 00 10 00 10 00 00 00"),
     ),
     (
-        0x01,
-        hex16("00 00 00 00 FF FF 00 FF 00 00 00 00 00 00 00 00"),
+        T_TR,
+        hex16("00 00 00 00 00 00 F8 00 08 00 08 00 08 00 00 00"),
     ),
     (
-        0x02,
-        hex16("00 00 00 00 F0 F0 08 F8 04 0C 04 0C 04 0C 04 0C"),
+        T_T,
+        hex16("00 00 00 00 00 00 FF 00 00 00 00 00 00 00 00 00"),
     ),
     (
-        0x03,
-        hex16("20 30 20 30 20 30 20 30 20 30 20 30 20 30 20 30"),
+        T_TAB_L,
+        hex16("00 00 00 00 00 20 C0 70 00 20 00 00 00 00 00 00"),
     ),
     (
-        0x04,
-        hex16("04 0C 04 0C 04 0C 04 0C 04 0C 04 0C 04 0C 04 0C"),
-    ),
-    (
-        0x05,
-        hex16("20 30 20 30 20 30 20 30 10 1F 0F 0F 00 00 00 00"),
-    ),
-    (
-        0x06,
-        hex16("00 00 00 00 00 00 00 00 00 FF FF FF 00 00 00 00"),
-    ),
-    (
-        0x07,
-        hex16("04 0C 04 0C 04 0C 04 0C 08 F8 F0 F0 00 00 00 00"),
-    ),
-    (
-        0x08,
-        hex16("02 02 06 06 FE FE 06 FE 06 06 02 02 00 00 00 00"),
-    ),
-    (
-        0x09,
-        hex16("40 40 60 60 7F 7F 60 7F 60 60 40 40 00 00 00 00"),
-    ),
-    (
-        0x0B,
-        hex16("00 00 00 00 18 00 24 00 24 00 18 00 00 00 00 00"),
-    ),
-    (
-        0x0C,
-        hex16("00 00 23 03 54 24 AC 74 54 24 24 04 03 03 00 00"),
-    ),
-    (
-        0x0D,
-        hex16("00 00 33 33 64 64 F4 F4 34 34 64 64 43 43 00 00"),
-    ),
-    (
-        0x0E,
-        hex16("00 00 C0 C0 20 20 20 20 20 20 20 20 C0 C0 00 00"),
-    ),
-    (
-        0x10,
-        hex16("00 00 FF FF 00 00 00 00 00 00 00 00 FF FF 00 00"),
-    ),
-    (
-        0x11,
-        hex16("00 00 FF FF 00 80 C0 80 C0 80 00 80 FF FF 00 00"),
-    ),
-    (
-        0x12,
-        hex16("00 00 FF FF 00 C0 E0 C0 E0 C0 00 C0 FF FF 00 00"),
-    ),
-    (
-        0x13,
-        hex16("00 00 FF FF 00 E0 F0 E0 F0 E0 00 E0 FF FF 00 00"),
-    ),
-    (
-        0x14,
-        hex16("00 00 FF FF 00 F0 F8 F0 F8 F0 00 F0 FF FF 00 00"),
-    ),
-    (
-        0x15,
-        hex16("00 00 FF FF 00 F8 FC F8 FC F8 00 F8 FF FF 00 00"),
-    ),
-    (
-        0x16,
-        hex16("00 00 FF FF 00 FC FE FC FE FC 00 FC FF FF 00 00"),
-    ),
-    (
-        0x17,
-        hex16("00 00 FF FF 00 FE FF FE FF FE 00 FE FF FF 00 00"),
-    ),
-    (
-        0x18,
-        hex16("00 00 FF FF 00 FF FF FF FF FF 00 FF FF FF 00 00"),
-    ),
-    (
-        0x19,
-        hex16("01 01 03 02 06 04 0D 08 1B 10 37 20 7F 7F 6F 40"),
-    ),
-    (
-        0x1A,
-        hex16("80 80 C0 40 60 20 90 30 C8 18 E4 0C FE FE E2 0E"),
-    ),
-    (
-        0x1B,
-        hex16("37 20 1B 10 0D 08 06 04 03 02 01 01 00 00 00 0F"),
-    ),
-    (
-        0x1C,
-        hex16("C4 1C 88 38 10 70 20 E0 40 C0 80 80 00 00 00 F0"),
-    ),
-    (
-        0x1D,
-        hex16("00 00 18 18 3C 3C 7E 7E 18 18 18 18 00 00 00 00"),
-    ),
-    (
-        0x1E,
-        hex16("00 00 18 18 18 18 7E 7E 3C 3C 18 18 00 00 00 00"),
+        T_TAB_R,
+        hex16("00 00 00 00 00 04 03 0E 00 04 00 00 00 00 00 00"),
     ),
 ];
 
@@ -240,48 +106,17 @@ const OBJ_TILE_ROWS: &[(u8, [u8; 16])] = &[
         hex16("20 20 70 50 7F 7F 80 BF 80 BF 80 B3 81 BE 7F 7F"),
     ),
     (
-        0x82,
-        hex16("20 20 70 50 7F 7F 80 BF 80 B7 80 AB 80 BC 7F 7F"),
-    ),
-    (
         0x83,
         hex16("20 20 70 50 7F 7F 80 BF 80 BF 80 B3 81 B2 7F 7F"),
-    ),
-    (
-        0x84,
-        hex16("20 20 70 50 7F 7F 80 BF 80 BF 80 BF 80 BF 7F 7F"),
-    ),
-    (
-        0x85,
-        hex16("20 20 70 50 7F 7F 88 A7 88 A7 88 A7 88 A7 7F 7F"),
-    ),
-    (
-        0x86,
-        hex16("20 20 70 50 7F 7F 81 BC 81 BC 81 BC 81 BC 7F 7F"),
     ),
     (
         0x87,
         hex16("20 20 60 61 E0 A1 60 60 20 20 3F 3F 38 28 38 38"),
     ),
+    // Steady insertion mark in the same bright shade as the story.
     (
-        0x88,
-        hex16("E0 A0 60 61 20 21 20 20 20 20 3F 3F 38 28 38 38"),
-    ),
-    (
-        0x89,
-        hex16("00 00 00 7E 3C 7E 3C 66 3C 66 3C 7E 00 7E 00 00"),
-    ),
-    (
-        0x8B,
-        hex16("18 00 00 18 18 18 BD 7E BD 7E 18 18 00 18 18 00"),
-    ),
-    (
-        0x8C,
-        hex16("00 00 10 00 00 10 54 38 00 10 10 00 00 00 00 00"),
-    ),
-    (
-        0x8D,
-        hex16("00 00 00 00 00 00 08 10 10 00 00 00 00 00 00 00"),
+        S_CARET,
+        hex16("00 00 00 00 00 00 00 00 00 00 00 00 00 00 7E 7E"),
     ),
     // Keyboard bracket: four ink corners, recoloured through OBP1.
     (
@@ -317,11 +152,36 @@ const fn hex16(s: &str) -> [u8; 16] {
     out
 }
 
+// Use spare control slots for a lower-contrast heading and secondary
+// caption. Keep the story and phase text in the original ASCII tile set.
+const CAPTION: &[u8] = b"POCKETRALNX";
+const CAPTION_IDS: &[u8] = &[3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 25];
+
+fn caption(row: &mut [u8]) {
+    for tile in row {
+        if let Some(index) = CAPTION.iter().position(|ch| ch == tile) {
+            *tile = CAPTION_IDS[index];
+        }
+    }
+}
+
 /// The 32 BG tiles uploaded over font tiles `$00..$1F` (tile `$0A` keeps the
 /// font's return-arrow glyph).
 fn bg_tile_block(font: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; 32 * 16];
     out[0x0A * 16..0x0B * 16].copy_from_slice(&font[0x0A * 16..0x0B * 16]);
+    for (&ch, &id) in CAPTION.iter().zip(CAPTION_IDS) {
+        for y in 0..8 {
+            out[usize::from(id) * 16 + y * 2 + 1] = font[usize::from(ch) * 16 + y * 2 + 1];
+        }
+    }
+    for width in 0..=8 {
+        let ink = (0xff00u16 >> width) as u8;
+        let start = (usize::from(T_FILL0) + width) * 16;
+        // Two bright rows of fill over a one-row dim track. The leading
+        // edge stays visible even when the LCD's middle shades blend.
+        out[start + 6..start + 10].copy_from_slice(&[0xff, ink, ink, ink]);
+    }
     for (id, bytes) in BG_TILE_ROWS {
         let i = usize::from(*id) * 16;
         out[i..i + 16].copy_from_slice(bytes);
@@ -340,8 +200,16 @@ fn obj_tile_block(font: &[u8]) -> Vec<u8> {
         let i = usize::from(*id - 0x80) * 16;
         out[i..i + 16].copy_from_slice(bytes);
     }
-    // Unused OBJ slots $8F..$9F keep the solid inverted control glyphs; they
-    // are never referenced by OAM.
+    // A static distant ridge, in the unused inverted control slots.
+    // No keyboard key uses these IDs.
+    out[16 * 16..].fill(0);
+    for (x, &h) in orbit::RIDGE.iter().enumerate() {
+        for y in 0..usize::from(h) {
+            let start = (16 + x / 8) * 16 + (7 - y) * 2;
+            let bit = 0x80 >> (x % 8);
+            out[start + usize::from(y + 1 == usize::from(h))] |= bit;
+        }
+    }
     out
 }
 
@@ -350,10 +218,10 @@ fn obj_tile_block(font: &[u8]) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 const HINT_ROWS: [&[u8; 18]; 4] = [
-    b"  Write the first ",
-    b"  line of a tale. ",
-    b"  I will dream    ",
-    b"  the rest...     ",
+    b" Open a channel.  ",
+    b"                  ",
+    b" Type the start of",
+    b" a space story.   ",
 ];
 const PAGE_TITLE: &[u8; 13] = b"POCKET ORACLE";
 const STATUS_ROW: &[u8; 20] = b" A:KEY B:DEL ST:GO  ";
@@ -365,6 +233,7 @@ fn page_row0() -> [u8; 20] {
     r[0] = T_TL;
     r[2] = T_TAB_L;
     r[3..16].copy_from_slice(PAGE_TITLE);
+    caption(&mut r[3..16]);
     r[16] = T_TAB_R;
     r[19] = T_TR;
     r
@@ -390,76 +259,17 @@ fn typing_panel(key_bytes: &[u8]) -> Vec<u8> {
 
 fn console_panel() -> Vec<u8> {
     let mut rows = vec![b' '; 7 * 20];
-    {
-        let r = &mut rows[0..20];
-        r.fill(T_T);
-        r[0] = T_TL;
-        r[1] = T_TAB_L;
-        r[2..15].copy_from_slice(b"READING 00/00");
-        r[15] = T_TAB_R;
-        r[19] = T_TR;
+    rows[0..20].fill(T_T);
+    rows[62..78].copy_from_slice(b"NEXT TOKEN      ");
+    caption(&mut rows[62..78]);
+    for row in [2, 4] {
+        rows[row * 20 + 2..row * 20 + 18].fill(T_FILL0);
     }
-    for row in 1..=5 {
-        rows[row * 20] = T_L;
-        rows[row * 20 + 19] = T_R;
+    for col in 0..16 {
+        rows[122 + col] = 0x90 + col as u8;
     }
-    for row in 1..=3 {
-        for c in 4..=12 {
-            rows[row * 20 + c] = T_SOCKET;
-        }
-    }
-    rows[20 + 16] = T_CRY_TL;
-    rows[20 + 17] = T_CRY_TR;
-    rows[40 + 16] = T_CRY_BL;
-    rows[40 + 17] = T_CRY_BR;
-    rows[60 + 15..60 + 18].copy_from_slice(b"000");
-    for (row, icon) in [(4usize, T_ICON_MEM), (5, T_ICON_ZAP)] {
-        rows[row * 20 + 1] = icon;
-        for c in 2..=17 {
-            rows[row * 20 + c] = T_FILL0;
-        }
-        rows[row * 20 + 18] = T_CAP_R;
-    }
-    let r6 = &mut rows[120..140];
-    r6.fill(T_B);
-    r6[0] = T_BL;
-    r6[19] = T_BR;
     rows
 }
-
-/// OAM (Y, X) of the console socket for expert `e` (3x9 grid, WY = 88).
-fn socket_yx() -> Vec<u8> {
-    (0..27u8)
-        .flat_map(|e| [112 + 8 * (e / 9), 40 + 8 * (e % 9)])
-        .collect()
-}
-
-/// THE END star posts (OAM Y, X), all on frame chrome.
-const STAR_POSTS: [u8; 16] = [
-    16, 16, 16, 144, 40, 8, 72, 8, 56, 160, 88, 160, 104, 136, 104, 152,
-];
-const HOP_OFFSETS: [u8; 8] = [0, 2, 4, 5, 5, 4, 2, 0];
-const GLOW_LUT: [u8; 8] = [0xE4, 0xE4, 0xE8, 0xE8, 0xE4, 0xE4, 0xE0, 0xE0];
-const FX_LUT: [u8; 8] = [0xE4, 0xB8, 0x6C, 0x98, 0xE4, 0xB8, 0x6C, 0x98];
-const THINK_LUT: [u8; 8] = [0xE4, 0xD4, 0xE4, 0xD4, 0xE4, 0xE4, 0xE4, 0xE4];
-const SCAN_SEQ: [u8; 16] = [
-    S_TOK_SCAN_A,
-    S_TOK_VISOR,
-    S_TOK_SCAN_B,
-    S_TOK_VISOR,
-    S_TOK_VISOR,
-    S_TOK_SCAN_B,
-    S_TOK_VISOR,
-    S_TOK_SCAN_A,
-    S_TOK_VISOR,
-    S_TOK_SCAN_B,
-    S_TOK_SCAN_B,
-    S_TOK_VISOR,
-    S_TOK_SCAN_A,
-    S_TOK_VISOR,
-    S_TOK_OPEN,
-    S_TOK_OPEN,
-];
 
 // ---------------------------------------------------------------------------
 // WRAM (shell page offsets +$68..+$BF, zeroed by the cold-boot clear)
@@ -576,8 +386,6 @@ impl OracleWram {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OracleConfig {
     pub n_gen_tokens: u8,
-    /// Hopfield `valid_len` WRAM byte (`None`: count processed tokens).
-    pub mem_src: Option<u16>,
     /// Seed beat counts for the think meter (calibrated after each pass).
     pub k_pre_seed: u16,
     pub k_full_seed: u16,
@@ -651,16 +459,11 @@ fn vars(sh: &ShellWram, w: &OracleWram, tfull: u16, token_len: u16) -> Vec<(Stri
     num("PROMPT_HI", (sh.prompt >> 8) as u8);
     num("T_FILL0", T_FILL0);
     num("T_FILL8", T_FILL8);
-    num("T_B", T_B);
     num("S_OPEN", S_TOK_OPEN);
     num("S_BLINK", S_TOK_BLINK);
-    num("S_HAPPY", S_TOK_HAPPY);
     num("S_READ", S_TOK_READ);
     num("S_BODY", S_TOK_BODY);
-    num("S_CHEER", S_TOK_CHEER);
     num("S_CARET", S_CARET);
-    num("S_SPARK", S_SPARK);
-    num("S_TWINKLE", S_TWINKLE);
     num("S_BRACKET", S_BRACKET);
     num("LINE_MAX1", ORACLE_LINE_MAX + 1);
     num("NL_LIMIT", ORACLE_PROMPT_NEWLINE_LINE_LIMIT);
@@ -712,15 +515,10 @@ pub(crate) fn emit_oracle_tick(
     asm: &mut ModelAsm,
     sh: &ShellWram,
     w: &OracleWram,
-    cfg: OracleConfig,
     tfull: u16,
     token_len: u16,
 ) {
     let v = vars(sh, w, tfull, token_len);
-    let mem_load = match cfg.mem_src {
-        Some(addr) => format!(" ld a,[${addr:04x}]\n"),
-        None => " ld a,[{MEMSRC}]\n".to_string(),
-    };
     let src = format!(
         r#"
 ui_tick:
@@ -732,7 +530,6 @@ ui_tick:
  ldh [$0f],a
  ld hl,{{FC}}
  inc [hl]
- ld c,[hl]
  ld hl,{{BEATS}}
  inc [hl]
  jr nz,.b1
@@ -755,243 +552,14 @@ ui_tick:
  ld a,127
 .px:
  ld [{{PX}}],a
- ld a,c
- rra
- and 7
- ld e,a
- ld d,0
- ld a,[{{FLASH}}]
- or a
- jr z,.nf
- dec a
- ld [{{FLASH}}],a
- ld a,$ec
- jr .sb
-.nf:
- ld hl,oracle_glow_lut
- add hl,de
- ld a,[hl]
-.sb:
- ldh [$47],a
- ld hl,oracle_fx_lut
- add hl,de
- ld a,[hl]
- ldh [$49],a
- ld a,[{{PHASE}}]
- cp 2
- ld a,$e4
- jr nz,.o0
- ld hl,oracle_think_lut
- add hl,de
- ld a,[hl]
-.o0:
- ldh [$48],a
- bit 0,c
- jp nz,.oam
- ; VRAM slot: alternate meter-first / memory-first so neither starves.
- bit 1,c
- jr z,.vm
- call .mem_try
- or a
- jp nz,.done
- call .meter_try
- jp .done
-.vm:
- call .meter_try
- or a
- jp nz,.done
- call .mem_try
- jp .done
-.meter_try:
- ld a,[{{PX}}]
  ld b,a
  ld a,[{{PX_DRAWN}}]
  cp b
- jr z,.mt0
- ld a,b
- ld [{{PX_DRAWN}}],a
- ld hl,$9ca2
- call oracle_bar_poke
- ld a,1
- ret
-.mt0:
- xor a
- ret
-.mem_try:
-{mem_load} cp 129
- jr c,.mc
- ld a,128
-.mc:
- ld b,a
- ld a,[{{MEM_BAR}}]
- cp b
- jr z,.dig
- ld a,b
- ld [{{MEM_BAR}}],a
- ld hl,$9c82
- call oracle_bar_poke
- ld a,1
- ret
-.dig:
- ld a,[{{MEM_DIG}}]
- cp b
- jr z,.m0
- ld a,b
- ld [{{MEM_DIG}}],a
- ld d,$30
- cp 100
- jr c,.t
- sub 100
- inc d
-.t:
- ld e,$30
-.tl:
- cp 10
- jr c,.on
- sub 10
- inc e
- jr .tl
-.on:
- add $30
- ld c,a
- ld hl,$9c6f
-{sync_dig} ld [hl],d
- inc l
- ld [hl],e
- inc l
- ld [hl],c
- ld a,1
- ret
-.m0:
- xor a
- ret
-.oam:
- ld a,[{{TEL_ROUTED}}]
- ld b,a
- ld a,[{{SPK}}]
- cp b
- jr nc,.pose
- cp 5
- jr nc,.pose
- ld b,a
- inc a
- ld [{{SPK}}],a
- ld hl,{{TEL_EXP}}
- ld a,l
- add b
- ld l,a
- ld a,[hl]
- cp 27
- jr c,.ex
- ld a,26
-.ex:
- add a
- ld e,a
- ld d,0
- ld hl,oracle_socket_yx
- add hl,de
- ld a,[hl+]
- ld d,a
- ld e,[hl]
- ld a,b
- add 5
- add a
- add a
- ld l,a
- ld h,$fe
-{sync_spk} ld [hl],d
- inc l
- ld [hl],e
- jp .done
-.pose:
- ld a,[{{BURST}}]
- or a
- jr z,.pz
- dec a
- ld [{{BURST}}],a
- cp 2
- jr nc,.pz
- ld hl,$fe28
- or a
- jr nz,.bh
- ld l,$30
-.bh:
- ld a,l
- add 4
- ld e,a
- ld b,0
-{sync_burst} ld [hl],b
- ld l,e
- ld [hl],b
- jp .done
-.pz:
- ld a,[{{CHEER}}]
- or a
- jr z,.nc
- dec a
- ld [{{CHEER}}],a
- ld d,{{S_HAPPY}}
- ld e,d
- ld b,{{S_CHEER}}
- jr .ap
-.nc:
- ld b,{{S_BODY}}
- ld a,[{{PHASE}}]
- cp 2
- jr z,.scan
- ld d,{{S_OPEN}}
- bit 3,c
- jr z,.rd
- ld d,{{S_READ}}
-.rd:
- ld a,c
- and $1f
- cp $1e
- jr c,.sm
- ld d,{{S_BLINK}}
-.sm:
- ld e,d
- jr .ap
-.scan:
- ld a,c
- rra
- and 7
- add a
- ld e,a
- ld d,0
- ld hl,oracle_scan_seq
- add hl,de
- ld a,[hl+]
- ld d,a
- ld e,[hl]
-.ap:
- ld a,[{{POSE_L}}]
- cp d
- jr nz,.wh
- ld a,[{{POSE_R}}]
- cp e
- jr z,.bd
-.wh:
- ld a,d
- ld [{{POSE_L}}],a
- ld a,e
- ld [{{POSE_R}}],a
- ld hl,$fe02
-{sync_pose} ld [hl],d
- ld l,$06
- ld [hl],e
- jr .done
-.bd:
- ld a,[{{BODY}}]
- cp b
  jr z,.done
  ld a,b
- ld [{{BODY}}],a
- ld hl,$fe0a
-{sync_body} ld [hl],b
- ld l,$0e
- ld [hl],b
- jr .done
+ ld [{{PX_DRAWN}}],a
+ ld hl,$9c82
+ call oracle_bar_poke
 .done:
  pop hl
  pop de
@@ -1038,23 +606,8 @@ oracle_bar_poke:
  ld [hl],b
  ret
 
-oracle_glow_lut:
-{glow}oracle_fx_lut:
-{fx}oracle_think_lut:
-{think}oracle_scan_seq:
-{scan}oracle_socket_yx:
-{socket}"#,
-        sync_dig = sync("sd"),
-        sync_spk = sync("ss"),
-        sync_pose = sync("sp"),
-        sync_body = sync("sb"),
-        sync_burst = sync("su"),
+"#,
         sync_bar = sync("sr"),
-        glow = db(&GLOW_LUT),
-        fx = db(&FX_LUT),
-        think = db(&THINK_LUT),
-        scan = db(&SCAN_SEQ),
-        socket = db(&socket_yx()),
     );
     emit_text(asm, &tpl(&src, &v));
 }
@@ -1109,10 +662,6 @@ pub(crate) fn build_oracle_ui_bank(
     let tfull = sh.tfull;
     let v = vars(sh, &w, tfull, token_len);
     let mut asm = ModelAsm::new(CHUNK_ENTRY);
-    let mem_load = match cfg.mem_src {
-        Some(addr) => format!(" ld a,[${addr:04x}]\n"),
-        None => " ld a,[{MEMSRC}]\n".to_string(),
-    };
     let n_gen = cfg.n_gen_tokens;
     let k_pre_lo = (cfg.k_pre_seed & 0xFF) as u8;
     let k_pre_hi = (cfg.k_pre_seed >> 8) as u8;
@@ -1121,6 +670,10 @@ pub(crate) fn build_oracle_ui_bank(
     let flush_copy = unrolled_copy(ORACLE_STORY_COLS);
     let row20 = rom_copy(20);
     let word7 = rom_copy(7);
+    let (title_tiles, title_map) = orbit::title();
+    let title_size = title_tiles.len();
+    let phase_addr = ORACLE_PHASE_ADDR;
+    let title_phase = ORACLE_PHASE_TITLE;
     let meter_clear = fill_a(16);
 
     let src = format!(
@@ -1304,6 +857,32 @@ ui_ty_counter:
  ld [hl],e
  ret
 
+; Write A at HL, matching the total's two or three digit width.
+; The largest generation budget is 200. Preserve BC for the ratio.
+ui_count:
+ ld e,a
+ ld a,c
+ cp 100
+ ld a,e
+ jr c,.pair
+ ld d,$30
+.hundreds:
+ cp 100
+ jr c,.emit
+ sub 100
+ inc d
+ jr .hundreds
+.emit:
+ ld [hl],d
+ inc l
+.pair:
+ call ui_dec2
+ ld [hl],d
+ inc l
+ ld [hl],e
+ inc l
+ ret
+
 ; Phase tab: A = word index (0 READING, 1 WRITING, 2 THE END),
 ; B = count, C = total. Caller guarantees VBlank.
 ui_draw_tab:
@@ -1318,23 +897,53 @@ ui_draw_tab:
  add hl,de
  ld d,h
  ld e,l
- ld hl,$9c02
+ ld hl,{phase_addr}
 {word7} inc l
- ld a,b
- push bc
- call ui_dec2
- ld [hl],d
  inc l
- ld [hl],e
- inc l
- inc l
- pop bc
  ld a,c
- call ui_dec2
- ld [hl],d
+ cp 100
+ jr nc,.wide
  inc l
- ld [hl],e
- ret
+ inc l
+.wide:
+ ld a,b
+ call ui_count
+ ld a,$2f
+ ld [hl+],a
+ ld a,c
+ call ui_count
+ ; Floor(128 * completed / total), with 7 fractional bits.
+ ; Input: 0 <= B <= C, C nonzero. Carry retains the ninth remainder bit.
+ ld a,b
+ cp c
+ ld b,128
+ jr nc,.bar
+ ld b,0
+ ld d,7
+.ratio:
+ sla b
+ add a
+ jr c,.one
+ cp c
+ jr c,.next
+.one:
+ sub c
+ inc b
+.next:
+ dec d
+ jr nz,.ratio
+.bar:
+ ; A complete rail needs more than the late part of a VBlank.
+ ldh a,[$44]
+ cp 144
+ jr c,.wait
+ cp 149
+ jr c,.draw
+.wait:
+ call ui_wait_vbl
+.draw:
+ ld hl,$9c42
+ jp ui_bar_full
 
 ; HL = 16-cell bar row, B = pixels 0..128. Full redraw (VBlank only).
 ui_bar_full:
@@ -1355,32 +964,6 @@ ui_bar_full:
 .n:
  dec c
  jr nz,.l
- ret
-
-; Three-digit count of B at console digits (VBlank only).
-ui_digits3:
- ld a,b
- ld d,$30
- cp 100
- jr c,.t
- sub 100
- inc d
-.t:
- ld e,$30
-.tl:
- cp 10
- jr c,.o
- sub 10
- inc e
- jr .tl
-.o:
- add $30
- ld hl,$9c6f
- ld [hl],d
- inc l
- ld [hl],e
- inc l
- ld [hl],a
  ret
 
 ; Tok OAM 0..3 at head Y = A, left X = B (VBlank only).
@@ -1779,8 +1362,46 @@ ui_init:
  ldh [$07],a
  ldh [$05],a
  ldh [$06],a
- ld a,$e4
+ ; Light ink on a dark sky. The title owns VRAM until the first
+ ; keyboard load. Exit only in VBlank before switching off the LCD.
+ ld a,{title_phase}
+ ld [{{PHASE}}],a
+ ld hl,oracle_launch_tiles
+ ld de,$8000
+ ld bc,{title_size}
+ call ui_copy
+ ld hl,oracle_launch_map
+ ld de,$9800
+ ld bc,576
+ call ui_copy
+ ld a,$1b
  ldh [$47],a
+ ld a,$91
+ ldh [$40],a
+ ld hl,$9a02
+ ; 96 frames. Light the first segment immediately, then every six
+ ; frames so the completed indicator stays visible before the handoff.
+ ld bc,$6001
+.title:
+ call ui_wait_vbl
+ push bc
+ call ui_joypad
+ pop bc
+ ld a,[{{JOY_CUR}}]
+ or a
+ jr nz,.enter
+ dec c
+ jr nz,.hold
+ ld c,6
+ ld a,1
+ ld [hl+],a
+.hold:
+ dec b
+ jr nz,.title
+.enter:
+ xor a
+ ldh [$40],a
+ ld a,$1b
  ldh [$48],a
  ldh [$49],a
  ld a,7
@@ -1827,25 +1448,10 @@ ui_init:
  ; page chrome
  ld hl,$9800
  ld de,oracle_page_row0
-{row20} ld hl,$9820
- ld b,17
-.side:
- ld a,$03
- ld [hl],a
- ld a,l
- add 19
- ld l,a
- ld a,$04
- ld [hl],a
- ld a,l
- add 13
- ld l,a
- jr nc,.snc
- inc h
-.snc:
- dec b
- jr nz,.side
+{row20} nop
  ; hints, keyboard panel
+ xor a
+ ld [{{PHASE}}],a
  call ui_hints_draw
  ld hl,$9c00
  ld de,oracle_typing_panel
@@ -1915,16 +1521,6 @@ ui_frame:
 ui_ty_frame:
  ld a,[{{FRAME}}]
  ld c,a
- rra
- rra
- rra
- and 3
- ld e,a
- ld d,0
- ld hl,oracle_fx_lut
- add hl,de
- ld a,[hl]
- ldh [$49],a
  ld a,[{{DIP}}]
  or a
  jr z,.nodip
@@ -2118,110 +1714,12 @@ ui_ty_back:
 
 ; ---------------- THE END ----------------
 ui_done_frame:
- ld a,[{{FRAME}}]
- ld c,a
- rra
- rra
- rra
- and 7
- ld e,a
- ld d,0
- ld hl,oracle_glow_lut
- add hl,de
- ld a,[hl]
- ldh [$47],a
- ld a,c
- rra
- rra
- and 3
- ld e,a
- ld hl,oracle_fx_lut
- add hl,de
- ld a,[hl]
- ldh [$49],a
- ld a,$e4
- ldh [$48],a
- ; Tok: three hops, then idle with blinks
- ld a,[{{HOP}}]
- cp 72
- jr nc,.idle
- inc a
- ld [{{HOP}}],a
- ld b,0
-.dv:
- cp 3
- jr c,.dd
- sub 3
- inc b
- jr .dv
-.dd:
- ld a,b
- and 7
- ld e,a
- ld d,0
- ld hl,oracle_hop
- add hl,de
- ld b,[hl]
- ld a,112
- sub b
- ld b,16
- call ui_tok_place
- ld d,{{S_HAPPY}}
- ld b,{{S_CHEER}}
- call ui_tok_tiles
- jr .blinktext
-.idle:
- ld a,112
- ld b,16
- call ui_tok_place
- ld d,{{S_HAPPY}}
- ld a,c
- and $7f
- cp 6
- jr nc,.ti
- ld d,{{S_BLINK}}
-.ti:
- ld b,{{S_BODY}}
- call ui_tok_tiles
-.blinktext:
- ld a,c
- and $1f
- jr nz,.joy
- ld a,[{{BLINK}}]
- xor 1
- ld [{{BLINK}}],a
- ld hl,$9ca2
- jr z,.blank
- ld de,oracle_new_story
- ld b,16
-.wt:
- ld a,[de]
- inc de
- ld [hl+],a
- dec b
- jr nz,.wt
- jr .joy
-.blank:
- ld b,16
- ld a,$20
-.wb:
- ld [hl+],a
- dec b
- jr nz,.wb
-.joy:
  call ui_joypad
  call ui_edges
  bit 3,d
  ret z
- ; START: begin a new story
  ld a,2
  ld [{{STATE}}],a
- call ui_ensure_vbl
- ld b,5
- ld c,18
- call ui_hide_oam
- ld a,$e4
- ldh [$47],a
  ret
 
 ; ---------------- new story transition ----------------
@@ -2230,10 +1728,6 @@ ui_new_out:
  add 4
  ld [{{WYV}}],a
  ldh [$4a],a
- add 24
- ld b,16
- call ui_tok_place
- ld a,[{{WYV}}]
  cp 144
  ret c
  ld a,3
@@ -2371,53 +1865,15 @@ ui_gen_begin:
  ld de,oracle_console_panel+80
  ld b,3
  call ui_panel_rows
- ld b,1
+ call ui_wait_vbl
+ ld b,0
+ ld c,4
+ call ui_hide_oam
+ ld b,0
  ld a,[{{TOKLEN}}]
  ld c,a
  xor a
  call ui_draw_tab
- call ui_wait_vbl
- ld d,{{S_OPEN}}
- ld b,{{S_BODY}}
- call ui_tok_tiles
- ; sparks 5..9 + burst 10..13 use OBP1
- ld b,5
- ld c,9
- call ui_hide_oam
- ld hl,$fe16
- ld b,9
-.sa:
- ld [hl],{{S_SPARK}}
- inc l
- ld [hl],$10
- inc l
- inc l
- inc l
- dec b
- jr nz,.sa
- ld hl,$fe2a
- ld b,4
-.tw:
- ld [hl],{{S_TWINKLE}}
- inc l
- inc l
- inc l
- inc l
- dec b
- jr nz,.tw
- ; telemetry / meter / memory reset
- xor a
- ld [{{TEL_ROUTED}}],a
- ld [{{SPK}}],a
- ld [{{PX}}],a
- ld [{{PX_DRAWN}}],a
- ld [{{MEM_BAR}}],a
- ld [{{MEM_DIG}}],a
- ld [{{MEMSRC}}],a
- ld [{{CHEER}}],a
- ld [{{BURST}}],a
- ld [{{FLASH}}],a
- ld [{{HOP}}],a
  ld a,[{{TOKLEN}}]
  dec a
  ld a,1
@@ -2431,10 +1887,6 @@ ui_gen_begin:
  sub 4
  ld [{{WYV}}],a
  ldh [$4a],a
- add 24
- ld b,16
- call ui_tok_place
- ld a,[{{WYV}}]
  cp 89
  jr nc,.si
  xor a
@@ -2504,7 +1956,6 @@ ui_k_begin:
  ld [{{PX}}],a
  ld [{{PX_DRAWN}}],a
  ld [{{TEL_ROUTED}}],a
- ld [{{SPK}}],a
  ret
 
 ; DE = K (beats per pass, >= 16) -> STEP = 32768 / K (8.8 px per beat).
@@ -2541,24 +1992,12 @@ ui_step_calc:
 
 ; Shared boundary HUD (caller is inside a fresh VBlank).
 ui_boundary_hud:
- ld hl,$9ca2
+ ld hl,$9c82
  ld a,{{T_FILL0}}
-{meter_clear} ld d,{{S_HAPPY}}
- ld b,{{S_CHEER}}
- call ui_tok_tiles
- ld a,6
- ld [{{CHEER}}],a
- ld a,2
- ld [{{FLASH}}],a
- ld a,$ec
- ldh [$47],a
- ret
+{meter_clear} ret
 
 ; After each prompt prefill pass (widx = index just processed).
 ui_warm:
- ld a,[{{MEMSRC}}]
- inc a
- ld [{{MEMSRC}}],a
  ld a,[{{WIDX}}]
  inc a
  ld b,a
@@ -2572,12 +2011,10 @@ ui_warm:
  call ui_wait_vbl
  call ui_boundary_hud
  ld a,[{{WIDX}}]
- add 2
+ inc a
  ld b,a
  ld a,[{{TOKLEN}}]
- inc a
  cp b
- jr c,.gen
  jr z,.gen
  ld a,[{{TOKLEN}}]
  ld c,a
@@ -2615,9 +2052,6 @@ ui_token:
  dec b
  jr nz,.lp
 .hud:
- ld a,[{{MEMSRC}}]
- inc a
- ld [{{MEMSRC}}],a
  ld a,1
  call ui_k_store
  call ui_wait_vbl
@@ -2630,42 +2064,6 @@ ui_token:
  ld c,{n_gen}
  ld a,1
  call ui_draw_tab
- ; landing burst in guaranteed-blank space: two twinkles to the right of
- ; the caret on its own line, two on the (empty) line below it.
- ld a,[{{CARET_Y}}]
- or a
- jr z,.nb
- ld b,a
- ld a,[{{CARET_X}}]
- ld c,a
- ld hl,$fe28
- ld [hl],b
- inc l
- add 8
- ld [hl],a
- ld l,$2c
- ld [hl],b
- inc l
- add 8
- ld [hl],a
- ld a,b
- cp 96
- jr nc,.nbl
- add 8
- ld l,$30
- ld [hl],a
- inc l
- ld [hl],c
- ld l,$34
- ld [hl],a
- inc l
- ld a,c
- add 8
- ld [hl],a
-.nbl:
- ld a,8
- ld [{{BURST}}],a
-.nb:
  ld a,1
  jp ui_k_begin
 
@@ -2677,9 +2075,8 @@ ui_gen_end:
  ld c,{n_gen}
  ld a,2
  call ui_draw_tab
- ld hl,$9ca1
- ld [hl],$20
- inc l
+ call ui_wait_vbl
+ ld hl,$9c62
  ld de,oracle_new_story
  ld b,16
 .t:
@@ -2688,52 +2085,15 @@ ui_gen_end:
  ld [hl+],a
  dec b
  jr nz,.t
- ld [hl],$20
- ld a,1
- ld [{{BLINK}}],a
- call ui_wait_vbl
-{mem_load} cp 129
- jr c,.mc
- ld a,128
-.mc:
- ld [{{MEM_BAR}}],a
- ld [{{MEM_DIG}}],a
- ld b,a
- push bc
  ld hl,$9c82
- call ui_bar_full
- pop bc
- call ui_digits3
- ; stars on their posts
- ld hl,$fe3c
- ld de,oracle_star_posts
- ld b,8
-.st:
- ld a,[de]
- inc de
- ld [hl],a
- inc l
- ld a,[de]
- inc de
- ld [hl],a
- inc l
- ld [hl],{{S_TWINKLE}}
- inc l
- ld [hl],$10
- inc l
- dec b
- jr nz,.st
- ld b,10
- ld c,4
- call ui_hide_oam
- ld a,$ec
- ldh [$47],a
+ ld a,$20
+{meter_clear} xor a
+ ld [$fe10],a
  ld a,3
  ld [{{PHASE}}],a
  ld a,1
  ld [{{STATE}}],a
  xor a
- ld [{{HOP}}],a
  ld [{{PLEN}}],a
  ld [{{TOKLEN}}],a
  ret
@@ -2741,11 +2101,9 @@ ui_gen_end:
 ; ======================================================================
 ; Data
 ; ======================================================================
-oracle_glow_lut:
-{glow}oracle_fx_lut:
-{fx}oracle_hop:
-{hop}oracle_star_posts:
-{stars}oracle_phase_words:
+oracle_launch_tiles:
+{launch_tiles}oracle_launch_map:
+{launch_map}oracle_phase_words:
 {words}oracle_new_story:
 {newstory}oracle_hints:
 {hints}oracle_page_row0:
@@ -2756,10 +2114,8 @@ oracle_glow_lut:
 {bgt}oracle_obj_tiles:
 {objt}subword_font:
 {font}"#,
-        glow = db(&GLOW_LUT),
-        fx = db(&FX_LUT),
-        hop = db(&HOP_OFFSETS),
-        stars = db(&STAR_POSTS),
+        launch_tiles = db(&title_tiles),
+        launch_map = db(&title_map),
         words = db(PHASE_WORDS),
         newstory = db(NEW_STORY),
         hints = db(&HINT_ROWS
@@ -2991,13 +2347,45 @@ mod tests {
     }
 
     #[test]
+    fn progress_and_caret_survive_indistinguishable_middle_shades() {
+        let font = [0; 2048];
+        let bg = bg_tile_block(&font);
+        let obj = obj_tile_block(&font);
+        // In the reversed palette, both bitplanes set means maximum brightness.
+        for width in 0..=8 {
+            let start = (usize::from(T_FILL0) + width) * 16;
+            for x in 0..8 {
+                let bit = 0x80 >> x;
+                let bright = |row: usize| bg[start + row] & bg[start + row + 1] & bit != 0;
+                assert_eq!(bright(6), x < width);
+                assert_eq!(bright(8), x < width);
+            }
+            // Only the first row extends across the empty part of the track.
+            assert_eq!(bg[start + 6], 0xff);
+            assert_eq!(bg[start + 8], bg[start + 9]);
+        }
+        let last_row = usize::from(S_CARET - 0x80) * 16 + 14;
+        assert_eq!(&obj[last_row..last_row + 2], &[0x7e, 0x7e]);
+    }
+
+    #[test]
     fn tiles_and_panels_are_well_formed() {
         let font = vec![0u8; 2048];
         assert_eq!(bg_tile_block(&font).len(), 512);
         assert_eq!(obj_tile_block(&font).len(), 512);
         assert_eq!(console_panel().len(), 140);
         assert_eq!(typing_panel(&[b'A'; 76]).len(), 120);
-        assert_eq!(socket_yx().len(), 54);
+        let panel = console_panel();
+        for start in [42, 82] {
+            assert_eq!(&panel[start..start + 16], &[T_FILL0; 16]);
+        }
+        let (tiles, map) = orbit::title();
+        assert_eq!(map.len(), 32 * 18);
+        assert_eq!(tiles.len() % 16, 0);
+        assert!(tiles.len() <= 256 * 16);
+        assert!(map.iter().all(|&id| usize::from(id) < tiles.len() / 16));
+        assert_eq!(&map[16 * 32 + 2..16 * 32 + 18], &[0; 16]);
+        assert_ne!(tiles[..16], tiles[16..32]);
         assert_eq!(page_row0().len(), 20);
     }
 }

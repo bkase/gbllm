@@ -1,0 +1,19 @@
+[package]
+name = "oracle-player"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# Browser-only wrapper, independent of the native workspace's tracing features.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gameroy = { package = "gameroy-core", git = "https://github.com/Rodrigodd/gameroy", rev = "a5acdc921c0561ed93a077622b598df0e068583c", default-features = false }
+wasm-bindgen = "=0.2.127"
+
+[profile.release]
+lto = true
+codegen-units = 1

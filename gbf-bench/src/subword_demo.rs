@@ -19,10 +19,12 @@ use gbf_emu::{
 };
 use gbf_foundation::sha256;
 use gbf_hw::joypad::Button;
+use gbf_kernel::asm_impl_shell::PromptExperiment;
 use gbf_kernel::asm_impl_shell::oracle::{
-    ORACLE_CARET_OAM, ORACLE_KB_WINDOW_ROW, ORACLE_PHASE_DONE, ORACLE_STATE_DONE,
-    ORACLE_STATE_TYPING, ORACLE_STORY_CHECK_ROWS, ORACLE_STORY_COLS, ORACLE_STORY_FIRST_ROW,
-    ORACLE_WINDOW_MAP, OracleStoryEngine, OracleStoryLayout, oracle_caret_yx, oracle_story_layout,
+    ORACLE_CARET_OAM, ORACLE_KB_WINDOW_ROW, ORACLE_PHASE_ADDR, ORACLE_PHASE_DONE,
+    ORACLE_STATE_DONE, ORACLE_STATE_TYPING, ORACLE_STORY_CHECK_ROWS, ORACLE_STORY_COLS,
+    ORACLE_STORY_FIRST_ROW, ORACLE_WINDOW_MAP, OracleStoryEngine, OracleStoryLayout,
+    oracle_caret_yx, oracle_story_layout,
 };
 use gbf_kernel::asm_impl_shell::{
     BG_MAP_BASE, BG_MAP_STRIDE, KB_CELLS, KB_COLS, KB_ROWS, SHELL_PROMPT_CAP, SUBWORD_CURSOR_TILE,
@@ -455,13 +457,76 @@ pub fn oracle_host_generate(
     rng_seed: u16,
     n_cap: u8,
 ) -> Vec<u16> {
+    generate_with_prompt_tail(
+        lowered, cfg, id_bytes, prompt, prompt_ids, rng_seed, n_cap, None,
+    )
+}
+
+/// Bind experimental table bytes to the same checkpoint used for scoring.
+pub fn load_prompt_table(
+    ckpt: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<PromptExperiment, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path)?;
+    let digest = Sha256::digest(std::fs::read(ckpt.join("manifest.json"))?);
+    if !bytes.starts_with(b"GBKV1") || bytes.get(5..37) != Some(&digest[..]) {
+        return Err("invalid prompt table or wrong checkpoint".into());
+    }
+    Ok(PromptExperiment::Distilled(
+        gbf_kernel::asm_impl_shell::PromptTable::decode(&bytes[37..])?,
+    ))
+}
+
+/// Mirror the optional experimental lookup on the scalar host. Advance the
+/// true state and discard the contextual write, then push a table
+/// projection instead. No prediction from an intermediate pass is sampled.
+pub fn experimental_prompt_step(
+    model: &IntStateLoweredModel,
+    id: usize,
+    state: &mut [i32],
+    ring: &mut gbf_kernel::state_model_ref::HopfieldRingState,
+    mode: &PromptExperiment,
+) {
+    let mut scratch = model.new_hopfield_state();
+    let _ = model.step(id, state, scratch.as_mut());
+    if let PromptExperiment::Distilled(table) = mode {
+        let (k, v) = table.row(id);
+        ring.push(k, v);
+        return;
+    }
+    let fresh = model.step(
+        id,
+        &mut model.zero_state(),
+        model.new_hopfield_state().as_mut(),
+    );
+    let write = fresh.hopfield.unwrap().write.unwrap();
+    ring.push(&write.k_bits, &write.v_i8);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_with_prompt_tail(
+    lowered: &IntStateLoweredModel,
+    cfg: &SamplerConfig,
+    id_bytes: &[Vec<u8>],
+    prompt: &[u8],
+    prompt_ids: &[u16],
+    rng_seed: u16,
+    n_cap: u8,
+    experiment: Option<&PromptExperiment>,
+) -> Vec<u16> {
     assert!(!prompt_ids.is_empty(), "the shell ignores empty prompts");
     let mut rng = XorShift16::new(rng_seed);
     let mut state = lowered.zero_state();
     let mut ring = lowered.new_hopfield_state();
     let mut trace = None;
-    for &id in prompt_ids {
-        trace = Some(lowered.step(usize::from(id), &mut state, ring.as_mut()));
+    for (i, &id) in prompt_ids.iter().enumerate() {
+        if let Some(mode) = experiment.filter(|m| prompt_ids.len() - i - 1 > usize::from(m.tail()))
+        {
+            experimental_prompt_step(lowered, id.into(), &mut state, ring.as_mut().unwrap(), mode);
+        } else {
+            trace = Some(lowered.step(usize::from(id), &mut state, ring.as_mut()));
+        }
     }
     let mut trace = trace.expect("prompt is nonempty");
     let mut page = OracleStoryEngine::new();
@@ -621,7 +686,7 @@ pub fn run_typed_subword_shell_session(
         !host_prompt_ids.is_empty() && host_prompt_ids.len() <= 64,
         "encoded prompt must fit the cartridge's u16 token buffer"
     );
-    let host_sequence = oracle_host_generate(
+    let host_sequence = generate_with_prompt_tail(
         lowered,
         cfg,
         id_bytes,
@@ -629,6 +694,7 @@ pub fn run_typed_subword_shell_session(
         &host_prompt_ids,
         rom.rng_seed,
         rom.n_gen_tokens,
+        rom.prompt_experiment.as_ref(),
     );
     let w = rom.oracle_wram;
 
@@ -764,7 +830,7 @@ pub fn run_typed_subword_shell_session(
         && emu.peek(w.phase).map_err(emu_err)? == ORACLE_PHASE_DONE
         && read_oracle_story(&emu)? == bg
         && emu
-            .peek_range(ORACLE_WINDOW_MAP + 2, 7)
+            .peek_range(ORACLE_PHASE_ADDR, 7)
             .map_err(emu_err)?
             .as_slice()
             == b"THE END";

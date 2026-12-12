@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pocket Oracle · GBLLM</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<svg class="sprites" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 8H3Z"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" transform="rotate(-15 12 12)"/><path stroke-width="2.8" d="M7 9h.1M14.8 7h.1M12 12h.1M9 17h.1M17 15h.1"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></symbol>
+</svg>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 15 13" aria-hidden="true" shape-rendering="crispEdges"><path fill="#79dfe4" d="M2 0h2v2h2v1h3V2h2V0h2v2h-2v2h2v2h2v5h-2V9h-1v2H3V9H2v2H0V6h2V4h2V2H2zM2 11h3v2H2zm8 0h3v2h-3z"/><path fill="#0a1321" d="M4 6h2v2H4zm5 0h2v2H9z"/></svg>
+    <b>GBLLM</b><span>ROM Player</span>
+  </div>
+  <div class="tools">
+    <span id="live" class="dot">Connecting</span>
+    <button id="open"><svg><use href="#folder"/></svg>Load ROM</button>
+    <input type="file" accept=".gb" id="file" hidden>
+  </div>
+</header>
+<main>
+  <div class="handheld" aria-label="Pocket Oracle handheld">
+    <div class="lip"></div>
+    <div class="bezel">
+      <div class="matrix">ORBIT · DOT MATRIX</div>
+      <span class="power">POWER</span>
+      <div class="glass"><canvas id="screen" width="160" height="144" aria-label="Live Game Boy display"></canvas></div>
+    </div>
+    <div class="wordmark">GBLLM <i>Pocket</i></div>
+    <div class="pad">
+      <div class="cross"></div>
+      <button data-pad="left" aria-label="Left"></button>
+      <button data-pad="up" aria-label="Up"></button>
+      <button data-pad="right" aria-label="Right"></button>
+      <button data-pad="down" aria-label="Down"></button>
+    </div>
+    <div class="round">
+      <button data-pad="b" aria-label="B"><span>B</span></button>
+      <button data-pad="a" aria-label="A"><span>A</span></button>
+    </div>
+    <div class="small">
+      <button data-pad="select"><span>SELECT</span></button>
+      <button data-pad="start"><span>START</span></button>
+    </div>
+    <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+  <section class="panel" aria-label="Player controls">
+    <div class="heading"><h1>Pocket Oracle</h1><span id="status" class="dot" role="status">Loading</span></div>
+    <div class="block">
+      <label for="rom">Cartridge</label>
+      <div class="cartridge">
+        <div class="cart" aria-hidden="true"><i></i></div>
+        <div class="details"><strong id="title">Choose a ROM</strong><small id="info">Drop a .gb file here</small></div>
+        <svg><use href="#arrow"/></svg>
+        <select id="rom" aria-label="Choose cartridge"></select>
+      </div>
+      <button id="update" hidden>New build available · Reload</button>
+    </div>
+    <form class="block" id="prompt-form">
+      <div class="line"><label for="prompt">Story prompt</label><output id="length" for="prompt"></output></div>
+      <div class="entry">
+        <input id="prompt" autocomplete="off" spellcheck="false" placeholder="Type a story opening…" value="The ancient dragon" maxlength="20">
+        <button type="button" id="shuffle" aria-label="Try a different prompt" title="Try a different prompt"><svg><use href="#dice"/></svg></button>
+      </div>
+      <button class="primary" id="run" disabled><svg><use href="#play"/></svg>Run prompt</button>
+    </form>
+    <p id="error" role="alert" hidden></p>
+    <div class="block playback">
+      <div class="line"><span>Emulation speed</span><span class="muted">Controls</span></div>
+      <div class="line">
+        <div id="speeds" role="group" aria-label="Emulation speed">
+          <button data-speed="1">1×</button><button data-speed="4">4×</button><button data-speed="16">16×</button><button data-speed="0" aria-pressed="true">Max</button>
+        </div>
+        <div class="actions">
+          <button id="toggle" aria-label="Pause" title="Pause"><svg><use href="#pause"/></svg></button>
+          <button id="reset" aria-label="Reset" title="Reset"><svg><use href="#refresh"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div class="shortcuts"><span><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> Move</span><span><kbd>X</kbd> A</span><span><kbd>Z</kbd> B</span><span><kbd>Enter</kbd> Start</span><span><kbd>Shift</kbd> Select</span></div>
+    <div class="line extras">
+      <button id="history"><svg><use href="#clock"/></svg>Run history <span id="total">0</span></button>
+      <button id="reader" aria-pressed="false" aria-controls="screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>Reading view</button>
+    </div>
+  </section>
+</main>
+<dialog id="runs">
+  <div class="line"><h2>Run history</h2><button id="close" aria-label="Close history">×</button></div>
+  <p id="empty">Run a story to compare outputs from different cartridges here.</p>
+  <div id="stories"></div>
+</dialog>
+<div id="drop" hidden>Drop a .gb cartridge to play</div>
+<script type="module" src="/player.js"></script>
+</body>
+</html>
