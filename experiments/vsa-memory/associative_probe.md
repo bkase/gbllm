@@ -2,6 +2,8 @@
 
 [Measured results, hashes and per-prompt device traces](runs/associative_probe.json)
 
+[Follow-up training, memory and emulator comparisons for Recall Fast](fast_refinement.md)
+
 ## A faster experimental cartridge
 
 We tried replacing the three MoE blocks and projections used to write each
