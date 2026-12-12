@@ -25,7 +25,11 @@ def main():
     parser.add_argument("--teacher", type=Path, default=cure.be.TEACHER_DIR)
     parser.add_argument("--start-window", type=int, default=0)
     parser.add_argument("--teacher-context", type=int, default=0)
+    parser.add_argument("--recall-weight", type=float, default=0.0,
+                        help="Extra CE weight for distant content repeats, with recall-aware selection")
     a = parser.parse_args()
+    if not 0 <= a.recall_weight < float("inf"):
+        parser.error("need a finite nonnegative recall weight")
     if a.start_window < 0 or not 0 <= a.teacher_context <= 256:
         parser.error("need a nonnegative start window and 0..256 tokens of context")
     if min(a.steps, a.eval_every, a.eval_batches) < 1 or a.eval_batches > 40:
@@ -64,7 +68,7 @@ def main():
         best, curve, log = cure.train(
             model, dev, a, lambda msg: print(msg, flush=True),
             teacher_dir=a.teacher, start_window=a.start_window, teacher_context=a.teacher_context,
-            on_best=save_best,
+            on_best=save_best, recall_weight=a.recall_weight,
         )
         if not best["gated"] or not best["score"] < curve[0]["score"]:
             raise RuntimeError("no gated improvement over the starting checkpoint")

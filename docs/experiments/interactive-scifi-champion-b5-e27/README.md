@@ -8,6 +8,114 @@ Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block
 
 ![Game Boy DMG framebuffer at THE END after JOYP prompt entry "Deep in the forest" and 24-token generation](framebuffer.png)
 
+## Faster state updates and better recall
+
+The [Recall Champion report](../../../experiments/vsa-memory/runs/champion_recall_report.json)
+records the checkpoint and ROM hashes, selection curve, integer scores, timing
+and parity evidence. This update keeps the 128-slot cache, 32 KiB cartridge RAM,
+511 occupied ROM banks and all six generated head tiles. The screenshot above
+and the earlier sections below describe their original checkpoints.
+
+| Stock DMG emulation, five prompts | Context at `34549ac` | Faster runtime, same weights | Recall Champion |
+|---|---:|---:|---:|
+| First prompt insertion, seconds | 0.663 | 0.546 | 0.546 |
+| Entire prefill, seconds | 20.446 | 19.134 | 19.194 |
+| START to first visible token, seconds | 20.980 | 19.667 | 19.727 |
+| Steady seconds/token | 7.998 | 7.650 | 7.655 |
+
+With the same weights, all 120 generated IDs and all five VRAM pages matched
+the prior build. The newly trained ROM matched its integer host on the same
+five prompts and passed JOYP-only entry, generation and reset. The separate
+synthetic full-cache test at steps 128–131 went from 9.311 to 9.058 s/token.
+
+For compatible T-MAC models we store exact signed-byte embedding residuals
+and precompute scaled input deltas in the existing row padding. Deltas
+outside twice the state limit always saturate even with opposite carry, so
+bounding them there preserves the result and avoids signed overflow. Four
+uniform decay bands of the form `1 − 2⁻ˢ` allow shifts with signed tie correction.
+Other layouts retain the general multiply path. Both paths clamp symmetrically
+at ±8,388,607. The narrow ternary lookup builder keeps four signed inputs
+in registers and writes zero high bytes for readers that consume whole words.
+
+### What improved on held-out text
+
+We scored the exported integer models with teacher forcing on 56 independent
+lane tails of 4,096 targets each. Each tail starts with empty state and excludes
+both the TX640 selection prefix and student selection windows. Bits per byte
+fell from **0.82640 to 0.82209**, improving on 44 lanes. Overall top-1 accuracy
+rose from **55.92% to 56.22%**, improving on 35 lanes.
+
+| Nearest prior occurrence of a content token | Targets | Context CE | Recall CE | Context top-1 | Recall top-1 |
+|---|---:|---:|---:|---:|---:|
+| First in tail | 10,264 | 3.489 | 3.453 | 22.89% | 23.39% |
+| 16–63 tokens | 2,338 | 2.579 | 2.323 | 38.79% | 44.57% |
+| 64–127 tokens | 2,072 | 3.048 | 2.836 | 29.92% | 35.42% |
+| 128–255 tokens | 2,097 | 3.518 | 3.438 | 24.32% | 25.23% |
+| Combined 64–255 | 4,169 | 3.285 | 3.139 | 27.10% | 30.30% |
+
+CE is mean next-token loss in nats, lower is better. The mask selects rare
+word-initial or capitalized BPE tokens after excluding function words. Training
+uses training-split frequencies. Evaluation uses full validation frequencies
+for grouping. For 64–255 tokens the paired 95% bootstrap interval for the
+accuracy gain was +2.23 to +4.15 percentage points (10,000 draws of 56 lanes
+with replacement, seed 61, pooling counts per draw). At 128–255 the interval
+included zero (−0.19 to +1.99 points), though CE improved by 0.052–0.109 nats.
+This measures next-token prediction in one fiction dataset with one training
+seed. It cannot establish retrieval of arbitrary facts. Sampling still repeats
+phrases, including “wise old tree” twice in the forest example.
+
+### Training and reproduction
+
+We resumed Context Champion for 720 hard-QAT steps (11,796,480 tokens) with
+the same contextual TX640 teacher. For each target we compute CE over the
+vocabulary. The extra loss averages over all batch and token positions, with
+weights 0.25 for nearest repeats 16–63 tokens back, 1 for 64–255 and 0 otherwise
+within the current window. The training loop logs this raw term separately.
+`--recall-weight` scales it and defaults to zero.
+
+Every 120 steps we ranked checkpoints on 12 validation windows per lane by
+mean fresh and carried CE plus 0.06 times distant and 0.03 times midrange
+recall CE. Export requires a better score and distant CE than step zero,
+carried CE ≤ 1.82 and at most 0.005 nats mean LM degradation. Step 720 won.
+On the overlapping 40-window diagnostic, carried/fresh CE fell from
+1.7396/1.8177 to 1.7318/1.8099. Reloading the hardened export gave zero
+maximum logit difference on the two-batch check.
+
+After training, stable sorting replaced the quadratic nearest-occurrence
+matrix. On the GB10, the helper alone dropped from 68.6 to 0.64 MiB peak
+additional PyTorch allocation and from 0.798 to 0.058 ms per 64 × 257 call
+(median of seven 100-call CUDA event trials). Distances matched at all 328,960
+positions across the first 20 batches of that shape from the validation stream.
+
+Use the student and teacher outputs of the Context recipe below, and a new
+output directory. The scorer passes `--token-scores` last to the Rust gate
+and checks each lane's per-token results against the aggregate scores.
+
+```bash
+export PYTHONPATH=training
+art=$HOME/gbllm-spark/training/artifacts
+base=target/sprint/continued
+out=target/memory/student
+rom=target/memory/rom
+python experiments/vsa-memory/refine_champion.py "$out" \
+  --source "$base/student.pt" --teacher target/sprint/tx640/best --teacher-context 128 \
+  --start-window 2100 --steps 720 --eval-every 120 --seed 61 \
+  --lr-peak 0.000016 --lr-floor 0.000001 --recall-weight 1.0
+cargo build --release -p gbf-bench --bin moe-quality-gate --bin verify-interactive-subword
+for run in "$base" "$out"; do
+  python experiments/vsa-memory/score_champion.py "$run" "$art/ds_scifi_1024/val.npy" \
+    --selection-prefix 131073 --recall
+  for prompt in "Deep in the forest" "The ancient dragon" "The wizard cast" "The robot opened" "A spaceship landed"; do
+    target/release/verify-interactive-subword "$run/ckpt" "$art/scifi_bpe_1024.json" 24 "$prompt"
+  done
+done
+cargo run --release -p gbf-cli -- compile --profile interactive-subword-dmg \
+  --checkpoint-export "$out/ckpt" --tokenizer "$art/scifi_bpe_1024.json" \
+  --tokens 24 --top-k 4 --temperature 0.6 --rng-seed 0x5EED --out "$rom"
+bash scripts/review/scifi-champion-b5-e27-acceptance/verify.sh \
+  "$rom/rom.gb" "$rom/rom.sym" "$rom/joy" --recall
+```
+
 ## Faster prefill and longer-context distillation
 
 The [run report](../../../experiments/vsa-memory/runs/champion_context_report.json)

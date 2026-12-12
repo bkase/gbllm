@@ -14,7 +14,11 @@ const EXPECTED_PROMPT_IDS = [68, 101, 449, 298, 261, 806];
 // verify.sh selects a golden sequence for each separately distilled checkpoint.
 const refined = typeof REFINED_CHAMPION !== "undefined" && REFINED_CHAMPION;
 const posttrained = typeof POSTTRAINED_CHAMPION !== "undefined" && POSTTRAINED_CHAMPION;
-const EXPECTED_GENERATED_IDS = posttrained ? [
+const recall = typeof RECALL_CHAMPION !== "undefined" && RECALL_CHAMPION;
+const EXPECTED_GENERATED_IDS = recall ? [
+  44, 824, 316, 258, 554, 101, 551, 792, 46, 289, 792, 847,
+  841, 291, 299, 258, 554, 101, 551, 792, 343, 542, 386, 260,
+] : posttrained ? [
   44, 258, 476, 580, 543, 419, 258, 737, 910, 46, 289, 910,
   316, 337, 268, 297, 44, 362, 312, 316, 818, 46, 367, 292,
 ] : refined ? [
@@ -27,7 +31,16 @@ const EXPECTED_GENERATED_IDS = posttrained ? [
 const EXPECTED_INITIAL_RNG = 0x5eed;
 // Host mirror (`oracle_story_layout`) of prompt + continuation on the 18-column
 // framed page: the prompt stays on the page and words never split.
-const EXPECTED_STORY_ROWS = posttrained ? [
+const EXPECTED_STORY_ROWS = recall ? [
+  "Deep in the       ",
+  "forest, there was ",
+  "a wise old tree.  ",
+  "The tree told     ",
+  "tales of a wise   ",
+  "old tree that     ",
+  "granted           ",
+  ...Array(5).fill("                  "),
+] : posttrained ? [
   "Deep in the       ",
   "forest, a girl    ",
   "named Mia found a ",
@@ -57,7 +70,7 @@ const EXPECTED_STORY_ROWS = posttrained ? [
   "                  ",
   "                  ",
 ];
-const STEADY_SECONDS_GATE = posttrained ? 8.30 : refined ? 8.80 : 10.05;
+const STEADY_SECONDS_GATE = recall ? 7.90 : posttrained ? 8.30 : refined ? 8.80 : 10.05;
 const M_CYCLES_PER_SECOND = 1048576;
 
 const IDLE_FRAME_BUDGET = 100000;
@@ -283,10 +296,10 @@ for (let i = 0; i < promptTokenIds.length; i += 1) {
   warmBoundaryMCycles.push(Number(boundary.run.m_cycles_floor_consumed));
 }
 
-if (posttrained) {
+if (recall || posttrained) {
   const prefillSeconds = warmBoundaryMCycles.reduce((a, b) => a + b, 0) / M_CYCLES_PER_SECOND;
-  assert(warmBoundaryMCycles[0] < M_CYCLES_PER_SECOND, "first prompt ID took over a second");
-  assert(prefillSeconds <= 23.5, `prefill took ${prefillSeconds.toFixed(3)} seconds`);
+  assert(warmBoundaryMCycles[0] < (recall ? 620000 : M_CYCLES_PER_SECOND), "slow first prompt ID");
+  assert(prefillSeconds <= (recall ? 21.6 : 23.5), `prefill took ${prefillSeconds.toFixed(3)} seconds`);
 }
 
 const firstBoundary = stepAndRunTo(

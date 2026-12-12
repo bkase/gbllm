@@ -1649,6 +1649,202 @@ fn emit_norm_quant24(
     asm.i(Instr::Ret { cond: None });
 }
 
+/// A compact embedding row can hold the i32 input delta alongside
+/// sign-extended i8 residuals. Use it for four contiguous decay bands with
+/// decay = 1 - 2^-s. Otherwise retain the general scale/decay implementation.
+fn shift_bands(model: &IntStateLoweredModel, stride: usize) -> Option<[u8; 4]> {
+    let t = model.topology;
+    if t.state_slots == 0
+        || t.d_model + 4 * t.state_slots > stride
+        || !t.state_slots.is_multiple_of(4)
+        || !model.emb_resid.iter().all(|&v| i8::try_from(v).is_ok())
+    {
+        return None;
+    }
+    let mut markers = [0; 4];
+    for (marker, band) in markers
+        .iter_mut()
+        .zip(model.decay_u8.chunks_exact(t.state_slots / 4))
+    {
+        let complement = 256 - u16::from(band[0]);
+        if !complement.is_power_of_two() || complement == 256 || band.iter().any(|&d| d != band[0])
+        {
+            return None;
+        }
+        // Marker = 2^(s-1) doubles as a shift counter and rounding bias.
+        *marker = (128 / complement) as u8;
+    }
+    Some(markers)
+}
+
+/// HL starts at the first ROM delta. Preserve the mapped bank and return
+/// with the ordinary stack restored. State and deltas are signed i32 LE.
+fn emit_shift_update(asm: &mut ModelAsm, l: &StateWramLayout, bands: [u8; 4]) {
+    use Reg8::{A, B, C, D, E};
+    let regs = [C, B, D, E];
+    let read = |asm: &mut ModelAsm| {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        })
+    };
+    let push_hl = |asm: &mut ModelAsm| {
+        asm.i(Instr::Push {
+            src: Reg16Stack::HL,
+        })
+    };
+    let pop_hl = |asm: &mut ModelAsm| {
+        asm.i(Instr::Pop {
+            dst: Reg16Stack::HL,
+        })
+    };
+    asm.label("state_update");
+    ptr_init(asm, HPTR, l.state);
+    for marker in bands {
+        ld_r_imm(asm, A, marker);
+        a_to(asm, HI8);
+        ld_r_imm(asm, A, (l.topology.state_slots / 4) as u8);
+        a_to(asm, ROWCNT);
+        asm.call("shift_band");
+    }
+    asm.i(Instr::Ret { cond: None });
+
+    asm.label("shift_band");
+    push_hl(asm);
+    emit_load_hl_from(asm, HPTR);
+    push_hl(asm);
+    for reg in regs {
+        read(asm);
+        ld_rr(asm, reg, A);
+    }
+    // For signed h the amount to subtract is
+    // floor((h + 2^(s-1) - 1 + [h < 0]) / 2^s).
+    // This rounds the *retained* state away from zero on exact ties.
+    // The extra sign byte keeps the rounded numerator exact at both rails.
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(D),
+    });
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(B),
+    });
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(C),
+    });
+    asm.jr(Some(Cond::Z), "shift_zero");
+    ld_rr(asm, A, E);
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(A),
+    });
+    a_from(asm, HI8);
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(A),
+    }); // preserves sign carry
+    for reg in regs {
+        if reg != C {
+            ld_r_imm(asm, A, 0);
+        }
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Reg(reg),
+        });
+        ld_rr(asm, reg, A);
+    }
+    a_from(asm, HI8);
+    asm.label("shift_more");
+    asm.i(Instr::Sra {
+        target: CbTarget::Reg(E),
+    });
+    for reg in [D, B, C] {
+        asm.i(Instr::Rr {
+            target: CbTarget::Reg(reg),
+        });
+    }
+    asm.i(Instr::Srl {
+        target: CbTarget::Reg(A),
+    });
+    asm.jr(Some(Cond::NZ), "shift_more");
+    pop_hl(asm);
+    for reg in regs {
+        read(asm);
+        let src = AluSrc8::Reg(reg);
+        asm.i(if reg == C {
+            Instr::SubA { src }
+        } else {
+            Instr::SbcA { src }
+        });
+        ld_rr(asm, reg, A);
+    }
+    asm.jr(None, "shift_delta");
+    asm.label("shift_zero");
+    pop_hl(asm);
+    asm.label("shift_delta");
+    pop_hl(asm);
+    for reg in regs {
+        read(asm);
+        let src = AluSrc8::Reg(reg);
+        asm.i(if reg == C {
+            Instr::AddA { src }
+        } else {
+            Instr::AdcA { src }
+        });
+        ld_rr(asm, reg, A);
+    }
+    push_hl(asm);
+    // Clamp symmetrically to +/-(2^23-1), including exactly -2^23.
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(A),
+    });
+    asm.jr(Some(Cond::Z), "shift_positive");
+    asm.i(Instr::Bit {
+        bit: BitIndex::B7,
+        target: CbTarget::Reg(E),
+    });
+    asm.jr(Some(Cond::Z), "shift_max");
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(0xff),
+    });
+    asm.jr(Some(Cond::NZ), "shift_min");
+    ld_rr(asm, A, D);
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(0x80),
+    });
+    asm.jr(Some(Cond::C), "shift_min");
+    asm.jr(Some(Cond::NZ), "shift_store");
+    ld_rr(asm, A, C);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(B),
+    });
+    asm.jr(Some(Cond::NZ), "shift_store");
+    asm.label("shift_min");
+    ld16(asm, Reg16Data::BC, 1);
+    ld16(asm, Reg16Data::DE, 0x80ff);
+    asm.jr(None, "shift_store");
+    asm.label("shift_positive");
+    asm.i(Instr::Bit {
+        bit: BitIndex::B7,
+        target: CbTarget::Reg(D),
+    });
+    asm.jr(Some(Cond::Z), "shift_store");
+    asm.label("shift_max");
+    ld16(asm, Reg16Data::BC, 0xffff);
+    ld16(asm, Reg16Data::DE, 0x7f00);
+    asm.label("shift_store");
+    emit_load_hl_from(asm, HPTR);
+    for reg in regs {
+        ld_rr(asm, A, reg);
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+    }
+    emit_store_hl_to(asm, HPTR);
+    pop_hl(asm);
+    a_from(asm, ROWCNT);
+    asm.i(Instr::Dec8 {
+        dst: IncDec8Target::Reg(A),
+    });
+    a_to(asm, ROWCNT);
+    asm.jp(Some(Cond::NZ), "shift_band");
+    asm.i(Instr::Ret { cond: None });
+}
+
 /// `state_update`: for each slot, `h = clamp_i24(sign(h) * ((|h| * decay +
 /// 128) >> 8) + scale * acc)` with the exact integer delta. Reads ACC (i16),
 /// the params-bank decay/scale tables (caller maps the params bank), and
@@ -1772,6 +1968,20 @@ fn emit_state_update(asm: &mut ModelAsm, l: &StateWramLayout, scales_addr: u16, 
     ld_rr(asm, Reg8::C, Reg8::E);
     load_de_via_ptr(asm, SPTR); // DE = scale raw
     asm.call("mul16"); // MUL_R = scale * |acc| (u32)
+    // |m| >= 2^24 always saturates, even with opposite-sign carry.
+    // Handle it before signed addition so extreme products cannot wrap.
+    a_from(asm, crate::asm_impl_model::MUL_R + 3);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::Z), "su_small_delta");
+    a_from(asm, SIGN);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jp(Some(Cond::Z), "su_clamp_pos");
+    asm.jp(None, "su_clamp_neg");
+    asm.label("su_small_delta");
     mem_copy(asm, ST_M, crate::asm_impl_model::MUL_R, 4);
     a_from(asm, SIGN);
     asm.i(Instr::OrA {
@@ -1811,15 +2021,22 @@ fn emit_state_update(asm: &mut ModelAsm, l: &StateWramLayout, scales_addr: u16, 
     a_to(asm, ST_H + 3);
     asm.jr(None, "su_store");
     asm.label("su_negrange");
-    // negative: in range iff byte3 == 0xFF and bit7(byte2) == 1
+    // The negative rail is 0xFF800001. Exactly -2^23 also clamps.
     asm.i(Instr::CpA {
         src: AluSrc8::Imm(0xFF),
     });
     asm.jr(Some(Cond::NZ), "su_clamp_neg");
     a_from(asm, ST_H + 2);
-    asm.i(Instr::Bit {
-        bit: BitIndex::new(7).expect("bit 7"),
-        target: CbTarget::Reg(Reg8::A),
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(0x80),
+    });
+    asm.jr(Some(Cond::C), "su_clamp_neg");
+    asm.jr(Some(Cond::NZ), "su_store");
+    a_from(asm, ST_H + 1);
+    ld_rr(asm, Reg8::B, Reg8::A);
+    a_from(asm, ST_H);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::B),
     });
     asm.jr(Some(Cond::NZ), "su_store");
     asm.label("su_clamp_neg");
@@ -4001,6 +4218,7 @@ fn emit_emb_copy24(
     stride: usize,
     wide: bool,
     precompute_state_in: bool,
+    compact: bool,
 ) {
     let rows_per_bank = BANK_BYTES / stride;
     debug_assert!(rows_per_bank.is_power_of_two());
@@ -4058,6 +4276,34 @@ fn emit_emb_copy24(
     });
     ld_rr(asm, Reg8::H, Reg8::A);
     ld_r_imm(asm, Reg8::L, 0);
+    if compact {
+        // Expand each signed byte to the original i24 residual. Leave HL
+        // pointing at the adjacent i32 deltas for state_update.
+        ld16(asm, Reg16Data::DE, l.x);
+        ld_r_imm(asm, Reg8::B, l.topology.d_model as u8);
+        asm.label("ec_compact");
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        for i in 0..3 {
+            if i == 1 {
+                asm.i(Instr::AddA {
+                    src: AluSrc8::Reg(Reg8::A),
+                });
+                asm.i(Instr::SbcA {
+                    src: AluSrc8::Reg(Reg8::A),
+                });
+            }
+            asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::DE });
+            asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+        }
+        asm.i(Instr::Dec8 {
+            dst: IncDec8Target::Reg(Reg8::B),
+        });
+        asm.jr(Some(Cond::NZ), "ec_compact");
+        asm.i(Instr::Ret { cond: None });
+        return;
+    }
     // copy 3 * d_model bytes HL -> X (16-bit count)
     ld16(asm, Reg16Data::DE, l.x);
     ld16(asm, Reg16Data::BC, (3 * l.topology.d_model) as u16);
@@ -5187,6 +5433,84 @@ fn pack_tmac_ternary_norm_router(
     out
 }
 
+/// Fast path for a biased ternary Gray table whose entire range is in
+/// 1..=255. Four signed low bytes fit in registers. Write the high zeros
+/// too: routers and a later wide group can still require full-word loads.
+fn emit_byte_gray_group(asm: &mut ModelAsm, steps: &[(u8, i8)], split: bool) {
+    use Reg8::{A, B, C, D, E, H, L};
+    let wide = asm.fresh("gray_wide");
+    asm.i(Instr::LdAFromHighDirect {
+        offset: HighDirectOffset::new(HRAM_TMAC_WIDE),
+    });
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(A),
+    });
+    asm.jp(Some(Cond::NZ), &wide);
+    asm.i(Instr::LdDirectFromSp { addr: SPSAVE });
+    if split {
+        // D is the high page, which may be in WRAM. Clear offsets
+        // 162..242 with one store and forty descending word pushes.
+        ld_rr(asm, B, H);
+        ld_rr(asm, H, D);
+        ld_r_imm(asm, L, 242);
+        asm.i(Instr::Ld8HlFromReg { src: A });
+        asm.i(Instr::LdSpFromHl);
+        ld16(asm, Reg16Data::DE, 0);
+        for _ in 0..40 {
+            asm.i(Instr::Push {
+                src: Reg16Stack::DE,
+            });
+        }
+        ld_rr(asm, H, B);
+        ld_r_imm(asm, L, 162);
+    } else {
+        ld_r_imm(asm, L, 162);
+        asm.i(Instr::LdSpFromHl);
+        ld_r_imm(asm, H, 0);
+    }
+    let regs = [B, C, D, E];
+    for (i, reg) in regs.into_iter().enumerate() {
+        asm.i(Instr::LdAFromHighDirect {
+            offset: HighDirectOffset::new(HRAM_TMAC_Q + 4 * i as u8),
+        });
+        ld_rr(asm, reg, A);
+    }
+    let apply = |asm: &mut ModelAsm, reg, positive| {
+        let src = AluSrc8::Reg(reg);
+        asm.i(if positive {
+            Instr::AddA { src }
+        } else {
+            Instr::SubA { src }
+        });
+    };
+    let store = |asm: &mut ModelAsm| {
+        if split {
+            asm.i(Instr::LdReg16AddrFromA {
+                dst: Reg16Addr::Hli,
+            });
+        } else {
+            ld_rr(asm, L, A);
+            asm.i(Instr::Push {
+                src: Reg16Stack::HL,
+            });
+        }
+    };
+    // The endpoints are all -1 and all +1. Interleaved pushes traverse
+    // the path backwards, split-plane stores walk forward.
+    ld_r_imm(asm, A, 128);
+    for reg in regs {
+        apply(asm, reg, !split);
+    }
+    store(asm);
+    for i in 0..steps.len() {
+        let (coord, diff) = steps[if split { i } else { steps.len() - 1 - i }];
+        apply(asm, regs[coord as usize], (diff > 0) == split);
+        store(asm);
+    }
+    emit_v2_restore_sp_ret(asm);
+    asm.label(&wide);
+}
+
 /// Build the switchable ROM bank holding the unrolled `gray_order(3, 4)` SRAM
 /// LUT builders for [`WeightLowering::TmacPacked`].
 ///
@@ -5455,11 +5779,13 @@ fn build_tmac_ffn_lut_bank(
 
     // --- tmac_build_t3_primary_group (H = page_hi, writes 162 interleaved LE bytes) ---
     asm.label("tmac_build_t3_primary_group");
+    emit_byte_gray_group(&mut asm, &steps, false);
     emit_tmac_interleaved_group(&mut asm, &steps, &gray[80], 1, 128);
 
     // --- tmac_build_t3_suffix_group (H = lo_page, D = hi_page, offsets 162..=242) ---
     if suff > 0 {
         asm.label("tmac_build_t3_suffix_group");
+        emit_byte_gray_group(&mut asm, &steps, true);
         emit_seed_neg_sum(&mut asm);
         ld_r_imm(&mut asm, Reg8::L, 162);
         ld_r_imm(&mut asm, Reg8::E, 162);
@@ -7790,6 +8116,9 @@ pub(crate) struct StateRomPlan {
     /// weight stream is omitted from the ROM and `emb_copy24` populates `l.acc`
     /// directly.
     pub(crate) precompute_state_in: bool,
+    /// Compact variant of precompute_state_in with signed byte embeddings,
+    /// scaled i32 deltas and one rounding marker per decay band.
+    shift_bands: Option<[u8; 4]>,
     pub(crate) emb_bank0: usize,
     pub(crate) emb_stride: usize,
     pub(crate) emb_bank_count: usize,
@@ -8678,6 +9007,11 @@ pub(crate) fn plan_state_rom_with_extra_lengths(
         state_bank0,
         state_out_chunks,
         precompute_state_in,
+        shift_bands: if precompute_state_in && lowering == WeightLowering::TmacPacked {
+            shift_bands(model, emb_stride)
+        } else {
+            None
+        },
         emb_bank0,
         emb_stride,
         emb_bank_count,
@@ -10026,7 +10360,9 @@ fn emit_advance_state(asm: &mut ModelAsm, plan: &StateRomPlan) {
             emit_copy16(asm, l.acc, l.dump_inacc, 2 * t.state_slots);
         }
     }
-    set_bank(asm, params_bank);
+    if plan.shift_bands.is_none() {
+        set_bank(asm, params_bank);
+    }
     asm.call("state_update");
     asm.i(Instr::Ret { cond: None });
 }
@@ -10450,6 +10786,7 @@ pub(crate) fn emit_state_routines_and_tables(
         plan.emb_stride,
         emb_wide,
         plan.precompute_state_in,
+        plan.shift_bands.is_some(),
     );
     emit_advance_state(asm, plan);
     if plan.uses_qsq_rom0() {
@@ -10482,12 +10819,16 @@ pub(crate) fn emit_state_routines_and_tables(
         emit_udiv16_odd(asm, odd);
     }
     emit_norm_quant24(asm, l, plan.isqrt_bank, plan.uses_sram());
-    emit_state_update(
-        asm,
-        l,
-        CHUNK_ENTRY + plan.params.state_in_scales,
-        CHUNK_ENTRY + plan.params.decay,
-    );
+    if let Some(bands) = plan.shift_bands {
+        emit_shift_update(asm, l, bands);
+    } else {
+        emit_state_update(
+            asm,
+            l,
+            CHUNK_ENTRY + plan.params.state_in_scales,
+            CHUNK_ENTRY + plan.params.decay,
+        );
+    }
     emit_state_out_epilogue(asm, l, CHUNK_ENTRY + plan.params.state_out_scales);
     emit_resid_add24(asm);
     if plan.hopfield.is_some() {
@@ -10618,8 +10959,9 @@ pub(crate) fn assemble_state_rom(
             // as u8` would alias ids >= 256 (wide-vocab subword models) to rows
             // 0..255. SinglePage/charset (vocab <= 85) is unaffected (id < 256).
             let emb_row = model.emb_resid_row_at(id);
+            let width = if plan.shift_bands.is_some() { 1 } else { 3 };
             for &v in emb_row {
-                bank.extend_from_slice(&v.to_le_bytes()[..3]);
+                bank.extend_from_slice(&v.to_le_bytes()[..width]);
             }
             if plan.precompute_state_in {
                 let mut dummy_stats = crate::model_ref::IntForwardStats::new();
@@ -10636,8 +10978,18 @@ pub(crate) fn assemble_state_rom(
                     &mut in_acc,
                     &mut dummy_stats,
                 );
-                for &acc in &in_acc {
-                    bank.extend_from_slice(&acc.to_le_bytes());
+                for (slot, &acc) in in_acc.iter().enumerate() {
+                    if plan.shift_bands.is_some() {
+                        let delta =
+                            i32::from(acc) * i32::from(model.state_in.layer.scale_raw(slot));
+                        // Decayed carry is within ±STATE_CLAMP. Beyond twice
+                        // that range the result always saturates to the same
+                        // rail. Bound the delta so the signed add cannot wrap.
+                        let limit = 2 * crate::state_model_ref::STATE_CLAMP;
+                        bank.extend_from_slice(&delta.clamp(-limit, limit).to_le_bytes());
+                    } else {
+                        bank.extend_from_slice(&acc.to_le_bytes());
+                    }
                 }
             }
             bank.resize(before + plan.emb_stride, 0);
@@ -11891,6 +12243,29 @@ mod tests {
             horner = horner * 4 + i32::from(psum);
         }
         assert_eq!(c_off + horner, expected);
+    }
+
+    #[test]
+    fn compact_state_rows_require_exact_embedding_decay_and_space() {
+        let t = StateTopology::D192;
+        let ck = synthetic_state_checkpoint_with(t, 5);
+        let mut model = IntStateLoweredModel::lower(&ck).unwrap();
+        let stride = t.d_model + 4 * t.state_slots;
+        model.emb_resid.fill(0);
+        model.emb_resid[..2].copy_from_slice(&[-128, 127]);
+        assert_eq!(shift_bands(&model, stride), Some([1, 2, 4, 8]));
+        assert_eq!(shift_bands(&model, stride - 1), None);
+        for value in [-129, 128] {
+            model.emb_resid[0] = value;
+            assert_eq!(shift_bands(&model, stride), None);
+        }
+        model.emb_resid[0] = 0;
+        model.decay_u8[1] = 192;
+        assert_eq!(shift_bands(&model, stride), None);
+        for value in [0, 193] {
+            model.decay_u8[..t.state_slots / 4].fill(value);
+            assert_eq!(shift_bands(&model, stride), None);
+        }
     }
 
     #[test]

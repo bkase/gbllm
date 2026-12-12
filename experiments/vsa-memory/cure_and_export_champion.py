@@ -365,8 +365,23 @@ def contextual_targets(teacher, tokens, previous, reset):
     return targets
 
 
+def recall_loss(nats, inputs, targets, content):
+    """Extra CE per batch/token position, using only within-window repeats.
+
+    The closest previous occurrence determines distance. Give mid-range
+    repeats a quarter of the additional weight of distant repeats.
+    """
+    window = torch.cat((inputs[:, :1], targets), dim=1)
+    distance = be._last_occurrence_distance(window)[:, 1:]
+    far = (distance >= 64) & (distance <= 255)
+    mid = (distance >= 16) & (distance < 64)
+    return (nats * content[targets] * (far.float() + 0.25 * mid.float())).mean()
+
+
 def train(model, dev, a, log, *, teacher_dir=be.TEACHER_DIR, start_window=0,
-          teacher_context=0, on_best=None) -> tuple[dict, list, list]:
+          teacher_context=0, on_best=None, recall_weight=0.0) -> tuple[dict, list, list]:
+    if not math.isfinite(recall_weight) or recall_weight < 0:
+        raise ValueError("recall weight must be finite and nonnegative")
     teacher = be.load_teacher(dev, source=teacher_dir)
     if not 0 <= teacher_context <= a.seq_len or teacher_context + a.seq_len > teacher.cfg.max_seq_len:
         raise ValueError("teacher context exceeds the previous window or context capacity")
@@ -375,6 +390,10 @@ def train(model, dev, a, log, *, teacher_dir=be.TEACHER_DIR, start_window=0,
     opt = build_adamw(model, lr=a.lr_peak, weight_decay=a.weight_decay, device=dev)
     lanes, seq_len = a.lanes, a.seq_len
     train_tokens = be.load_dataset().train
+    if recall_weight:
+        # The evaluation mask uses validation frequencies. Keep these out of training.
+        counts = np.bincount(train_tokens, minlength=teacher.cfg.vocab)
+        content = torch.from_numpy(be.content_mask(counts / counts.sum())).to(dev)
     it = iter_bptt_batches(train_tokens, seq_len, lanes, start_step=start_window)
     state = model.init_state(lanes, dev)
     gen = torch.Generator(device="cpu").manual_seed(a.seed + 1)
@@ -386,6 +405,13 @@ def train(model, dev, a, log, *, teacher_dir=be.TEACHER_DIR, start_window=0,
         lm = summarize_lm(be.eval_lm(model, max_batches=a.eval_batches, device=dev))
         gated = lm["val_ce"] <= VAL_CE_GATE
         score = 0.5 * lm["val_ce"] + 0.5 * lm["fresh_ce"]
+        if recall_weight:
+            # Allow at most 0.005 nats mean LM drift for better distant recall.
+            if curve:
+                baseline = curve[0]
+                gated &= (lm["rec64"] < baseline["rec64"]
+                          and score <= (baseline["val_ce"] + baseline["fresh_ce"]) / 2 + 0.005)
+            score += 0.06 * lm["rec64"] + 0.03 * lm["rec16"]
         rec = {"step": step, **lm, "score": score, "eval_s": time.time() - t0}
         curve.append(rec)
         if not math.isfinite(score):
@@ -398,7 +424,7 @@ def train(model, dev, a, log, *, teacher_dir=be.TEACHER_DIR, start_window=0,
                 on_best(step, best["sd"])
         log(f"[eval@{step}] val_ce {lm['val_ce']:.4f} fresh {lm['fresh_ce']:.4f} pos0-31 {lm['pos_0_31']:.3f} "
             f"rec16 {lm['rec16']:.3f} rec64 {lm['rec64']:.3f} score {score:.4f} "
-            f"{'*BEST*' if best['step'] == step else ''} ({rec['eval_s']:.0f}s)")
+            f"{'*BEST*' if gated and step and best['step'] == step else ''} ({rec['eval_s']:.0f}s)")
         model.train()
 
     model.train()
@@ -426,9 +452,15 @@ def train(model, dev, a, log, *, teacher_dir=be.TEACHER_DIR, start_window=0,
                 previous = xb[:, -teacher_context:]
         opt.zero_grad(set_to_none=True)
         logits, new_state, aux = model(xb, state)
-        ce = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), yb.reshape(-1))
+        nats = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), yb.reshape(-1),
+                               reduction="none").view_as(yb)
+        ce = nats.mean()
         kl = distill_loss(logits, t_logits, a.distill_t)
         loss = ce + a.distill_weight * kl + a.aux_weight * aux
+        if recall_weight:
+            recall = recall_loss(nats, xb, yb, content)
+            loss = loss + recall_weight * recall
+            acc["recall"] = acc.get("recall", 0.0) + recall.detach()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), a.grad_clip)
         opt.step()

@@ -639,10 +639,10 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
                 rng_before.to_le_bytes()
             );
             if i > 0 && i + 1 < n_ids {
-                assert!(m < 3_820_000, "prefix insert took {m} M");
+                assert!(m < 3_600_000, "prefix insert took {m} M");
             }
             if i == 0 && n_ids > 1 {
-                assert!(m < DMG_M_CYCLES_PER_SECOND, "cold insert took {m} M");
+                assert!(m < 620_000, "cold insert took {m} M");
                 let sh = rom.layout.shell.unwrap();
                 assert_eq!(
                     emu.peek_range(sh.ui_tel_experts(), 3).unwrap(),
@@ -768,7 +768,7 @@ fn hopfield_champion_e27x5_full_ring_steady_state_timing_and_parity() {
     check_ring(&mut emu, &ring, true, 0);
     let full: Vec<u64> = cycles[128..].to_vec();
     // Budget both readers scanning all 128 slots.
-    assert!(full.iter().all(|&m| m < 9_900_000), "full ring: {full:?}");
+    assert!(full.iter().all(|&m| m < 9_600_000), "full ring: {full:?}");
     let mean = full.iter().sum::<u64>() as f64 / full.len() as f64;
     eprintln!(
         "Champion full-ring (valid_len=128) tokens 128..131: {full:?} M; mean {:.0} M = {:.3} s/tok; \
@@ -777,5 +777,75 @@ fn hopfield_champion_e27x5_full_ring_steady_state_timing_and_parity() {
         mean / DMG_M_CYCLES_PER_SECOND as f64,
         cycles[0],
         cycles[0] as f64 / DMG_M_CYCLES_PER_SECOND as f64
+    );
+}
+
+#[test]
+fn state_updates_match_signed_ties_and_saturation() {
+    for compact in [true, false] {
+        check_state_update_rails(compact);
+    }
+}
+
+fn check_state_update_rails(compact: bool) {
+    use gbf_kernel::model_ref::TernaryLayer;
+    use gbf_kernel::state_model_ref::STATE_CLAMP;
+    let mut model = champion_model(0x541F);
+    let d = model.topology.d_model;
+    let mut h = model.zero_state();
+    // Repeated +16 normalized inputs. The first two rows force signed
+    // saturation. The third gives exactly -2^23 before the symmetric clamp.
+    model.emb_resid[..d].fill(32);
+    // An unused row outside i8 forces the general multiply path.
+    if !compact {
+        model.emb_resid[d] = 128;
+    }
+    let mut weights = vec![0; d * d];
+    weights[..d].fill(1);
+    weights[d..2 * d].fill(-1);
+    weights[2 * d..2 * d + 16].fill(-1);
+    let mut scales = vec![u16::MAX; d];
+    scales[2] = 32768;
+    model.state_in.layer = TernaryLayer::new(d, d, weights, scales).unwrap();
+    model.state_in.biases.fill(0);
+    model.state_in.biases[..3].copy_from_slice(&[-128 * d as i32, 128 * d as i32, 128 * 16]);
+    for (i, slot) in h.iter_mut().enumerate() {
+        let shift = [1, 3, 6, 8][i / (d / 4)];
+        model.decay_u8[i] = (256u16 - (256 >> shift)) as u8;
+        let half = 1 << (shift - 1);
+        *slot = [
+            half - 1,
+            half,
+            half + 1,
+            1 - half,
+            -half,
+            -half - 1,
+            STATE_CLAMP,
+            -STATE_CLAMP,
+        ][i % 8];
+    }
+    h[2] = 0;
+    let cfg = SamplerConfig::from_temperature(4, model.logit_dequant_step(), 0.6).unwrap();
+    let rom = build_state_multi_token_sampling_rom_with_paged_head_storage(
+        &model,
+        1,
+        &cfg,
+        WeightLowering::TmacPacked,
+        PagedHeadStorage::SramFull,
+    )
+    .unwrap();
+    let mut emu = emu_for(&rom.rom);
+    run_to(&mut emu, rom.token_start_pc);
+    for (offset, byte) in i32_bytes(&h).into_iter().enumerate() {
+        emu.poke(rom.layout.state + offset as u16, byte).unwrap();
+    }
+    emu.poke(S_INPUT_ADDR, 0).unwrap();
+    emu.poke(S_INPUT_HI_ADDR, 0).unwrap();
+    let _ = model.step(0, &mut h, model.new_hopfield_state().as_mut());
+    assert_eq!(&h[..3], &[STATE_CLAMP, -STATE_CLAMP, -STATE_CLAMP]);
+    run_to(&mut emu, rom.token_end_pc);
+    assert_eq!(
+        emu.peek_range(rom.layout.state, 4 * d).unwrap(),
+        i32_bytes(&h)
     );
 }

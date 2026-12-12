@@ -27,6 +27,9 @@ if [[ "${4:-}" == "--refined" ]]; then
 elif [[ "${4:-}" == "--posttrained" ]]; then
   { echo 'const POSTTRAINED_CHAMPION = true;'; cat "$script"; } >"$out/posttrained.js"
   script="$out/posttrained.js"
+elif [[ "${4:-}" == "--recall" ]]; then
+  { echo 'const RECALL_CHAMPION = true;'; cat "$script"; } >"$out/recall.js"
+  script="$out/recall.js"
 fi
 
 "$debugger" init \
