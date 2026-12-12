@@ -113,10 +113,10 @@ const OBJ_TILE_ROWS: &[(u8, [u8; 16])] = &[
         0x87,
         hex16("20 20 60 61 E0 A1 60 60 20 20 3F 3F 38 28 38 38"),
     ),
-    // Steady insertion mark that moves only when the text does.
+    // Steady insertion mark in the same bright shade as the story.
     (
         S_CARET,
-        hex16("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 7E"),
+        hex16("00 00 00 00 00 00 00 00 00 00 00 00 00 00 7E 7E"),
     ),
     // Keyboard bracket: four ink corners, recoloured through OBP1.
     (
@@ -178,7 +178,9 @@ fn bg_tile_block(font: &[u8]) -> Vec<u8> {
     for width in 0..=8 {
         let ink = (0xff00u16 >> width) as u8;
         let start = (usize::from(T_FILL0) + width) * 16;
-        out[start + 6..start + 10].copy_from_slice(&[!ink, ink, !ink, ink]);
+        // Two bright rows of fill over a one-row dim track. The leading
+        // edge stays visible even when the LCD's middle shades blend.
+        out[start + 6..start + 10].copy_from_slice(&[0xff, ink, ink, ink]);
     }
     for (id, bytes) in BG_TILE_ROWS {
         let i = usize::from(*id) * 16;
@@ -2342,6 +2344,28 @@ mod tests {
             text(&page, 2),
             vec!["A?                ", "?Z                "]
         );
+    }
+
+    #[test]
+    fn progress_and_caret_survive_indistinguishable_middle_shades() {
+        let font = [0; 2048];
+        let bg = bg_tile_block(&font);
+        let obj = obj_tile_block(&font);
+        // In the reversed palette, both bitplanes set means maximum brightness.
+        for width in 0..=8 {
+            let start = (usize::from(T_FILL0) + width) * 16;
+            for x in 0..8 {
+                let bit = 0x80 >> x;
+                let bright = |row: usize| bg[start + row] & bg[start + row + 1] & bit != 0;
+                assert_eq!(bright(6), x < width);
+                assert_eq!(bright(8), x < width);
+            }
+            // Only the first row extends across the empty part of the track.
+            assert_eq!(bg[start + 6], 0xff);
+            assert_eq!(bg[start + 8], bg[start + 9]);
+        }
+        let last_row = usize::from(S_CARET - 0x80) * 16 + 14;
+        assert_eq!(&obj[last_row..last_row + 2], &[0x7e, 0x7e]);
     }
 
     #[test]
