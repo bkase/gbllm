@@ -5,6 +5,9 @@
 //! Usage:
 //! `cargo run --release -p gbf-bench --bin verify-interactive-subword -- \
 //!     <ckpt_dir> <tokenizer.json> <n_gen> <prompt1> [prompt2 ...]`
+//!
+//! Before the prompts, optionally pass `--experimental-tail N new.gb` or
+//! `--experimental-kv table.bin new.gb` to test approximate prompt writes.
 
 use std::path::PathBuf;
 
@@ -15,7 +18,10 @@ use gbf_bench::subword_demo::{
     subword_font_tiles,
 };
 use gbf_data::bpe::BpeModel;
-use gbf_kernel::asm_impl_shell::build_state_subword_shell_rom;
+use gbf_kernel::asm_impl_shell::{
+    PromptExperiment, SUBWORD_SHELL_DEFAULT_RNG_SEED,
+    build_state_subword_shell_rom_with_prompt_experiment,
+};
 use gbf_kernel::decode::SamplerConfig;
 use gbf_kernel::state_model_ref::{IntStateLoweredModel, LogitPaging};
 
@@ -33,7 +39,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ckpt_dir = PathBuf::from(&args[1]);
     let tokenizer_path = PathBuf::from(&args[2]);
     let n_gen: u8 = args[3].parse()?;
-    let prompts = &args[4..];
+    // The experimental form must be explicit and cannot overwrite a ROM.
+    let (experiment, prompts) = match args[4..].split_first() {
+        Some((flag, rest)) if flag == "--experimental-kv" => {
+            if rest.len() < 3 {
+                return Err("expected --experimental-kv table.bin new.gb prompt ...".into());
+            }
+            (
+                Some(gbf_bench::subword_demo::load_prompt_table(
+                    &ckpt_dir,
+                    rest[0].as_ref(),
+                )?),
+                &rest[2..],
+            )
+        }
+        Some((flag, rest)) if flag == "--experimental-tail" => {
+            if rest.len() < 3 {
+                return Err("expected --experimental-tail N new.gb prompt ...".into());
+            }
+            (
+                Some(PromptExperiment::ColdTail(rest[0].parse::<u8>()?)),
+                &rest[2..],
+            )
+        }
+        _ => (None, &args[4..]),
+    };
 
     let bundle = load_state_checkpoint(&ckpt_dir)?;
     let topo = bundle.topology;
@@ -55,14 +85,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let sampler =
         SamplerConfig::from_temperature(TOP_K, lowered.logit_dequant_step(), TEMPERATURE)?;
-    let rom = build_state_subword_shell_rom(
+    let rom = build_state_subword_shell_rom_with_prompt_experiment(
         &lowered,
         &sampler,
         n_gen,
         &subword_font_tiles(),
         &id_bytes,
         bpe.merges(),
+        SUBWORD_SHELL_DEFAULT_RNG_SEED,
+        experiment,
     )?;
+    match &rom.prompt_experiment {
+        Some(PromptExperiment::ColdTail(n)) => {
+            println!("EXPERIMENTAL cold prompt table with {n} contextual intermediate tokens");
+        }
+        Some(PromptExperiment::Distilled(_)) => {
+            println!("EXPERIMENTAL distilled prompt table");
+        }
+        None => {}
+    }
 
     println!(
         "ROM built: d{} ff{} blocks={} experts={} vocab={} banks={} lowering={:?} head={:?}",
@@ -150,6 +191,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             res.prompt_reset_ok,
             steady.len()
         );
+    }
+    if rom.prompt_experiment.is_some() {
+        use std::io::Write;
+        std::fs::File::create_new(&args[6])?.write_all(&rom.rom)?;
     }
     Ok(())
 }

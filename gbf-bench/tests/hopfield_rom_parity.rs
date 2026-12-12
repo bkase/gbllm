@@ -17,7 +17,9 @@ use gbf_emu::{
     BootMode, ClockCycles, CycleBudget, DeterminismPolicy, Emulator, JoypadFrame, RunOutcome,
     TraceDropPolicy,
 };
-use gbf_kernel::asm_impl_shell::{SUBWORD_KEY_BYTES, build_state_subword_shell_rom};
+use gbf_kernel::asm_impl_shell::{
+    PromptExperiment, PromptTable, SUBWORD_KEY_BYTES, build_state_subword_shell_rom,
+};
 use gbf_kernel::asm_impl_state::{
     PagedHeadStorage, S_ARGMAX_ADDR, S_INPUT_ADDR, S_INPUT_HI_ADDR, S_RNG_ADDR, S_SAMPLED_ADDR,
     S_SAMPLED_HI_ADDR, SRAM_FULL_LOGITS_BASE, StateMultiTokenRom, WeightLowering,
@@ -523,20 +525,62 @@ fn synthetic_bpe(vocab: usize) -> (BpeModel, Vec<Vec<u8>>, Vec<(u16, u16)>) {
 
 #[test]
 fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
+    check_shell_prefill(None);
+}
+
+#[test]
+fn experimental_prompt_table_preserves_state_and_writes_expected_slots() {
+    for tail in [0, 1, 2] {
+        check_shell_prefill(Some(PromptExperiment::ColdTail(tail)));
+    }
+}
+
+#[test]
+fn distilled_prompt_writes_check_shape_and_match_every_live_slot() {
+    let mut rows = vec![0u8; 1024 * 72];
+    assert!(PromptTable::decode(&rows[..rows.len() - 1]).is_err());
+    rows[24] = 128;
+    assert!(PromptTable::decode(&rows).is_err());
+    for (id, row) in rows.chunks_exact_mut(72).enumerate() {
+        row[..24].fill(id as u8);
+        row[24..].fill((id % 127 + 1) as u8);
+        row[25] = 129;
+    }
+    check_shell_prefill(Some(PromptExperiment::Distilled(
+        PromptTable::decode(&rows).unwrap(),
+    )));
+}
+
+fn check_shell_prefill(experiment: Option<PromptExperiment>) {
+    let tail = experiment.as_ref().map(PromptExperiment::tail);
     let lowered = champion_model(0x5EE1);
     let cfg =
         SamplerConfig::from_temperature(4, lowered.logit_dequant_step(), 0.6).expect("sampler");
     let (bpe, id_bytes, merges) = synthetic_bpe(lowered.topology.vocab);
     let n_gen = 3u8;
-    let rom = build_state_subword_shell_rom(
-        &lowered,
-        &cfg,
-        n_gen,
-        &subword_font_tiles(),
-        &id_bytes,
-        &merges,
-    )
+    let rom = if tail.is_none() {
+        build_state_subword_shell_rom(
+            &lowered,
+            &cfg,
+            n_gen,
+            &subword_font_tiles(),
+            &id_bytes,
+            &merges,
+        )
+    } else {
+        gbf_kernel::asm_impl_shell::build_state_subword_shell_rom_with_prompt_experiment(
+            &lowered,
+            &cfg,
+            n_gen,
+            &subword_font_tiles(),
+            &id_bytes,
+            &merges,
+            gbf_kernel::asm_impl_shell::SUBWORD_SHELL_DEFAULT_RNG_SEED,
+            experiment,
+        )
+    }
     .expect("Champion interactive shell ROM builds");
+    assert_eq!(rom.prompt_experiment.as_ref().map(|mode| mode.tail()), tail);
     eprintln!(
         "Champion shell: {} banks, {} / {} generated head tiles, Hopfield bank {:?}, driver {} B",
         rom.bank_count,
@@ -564,7 +608,7 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
     }
     let mut rng = XorShift16::new(rom.rng_seed);
     for (prompt, first) in [
-        ("ABCD", 65),
+        ("ABCDE", 65),
         ("XAZ", 435),
         ("XBZ", 436),
         ("XCZ", 1023),
@@ -578,8 +622,19 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
         let mut ring = lowered.new_hopfield_state().expect("ring");
         let rng_before = rng.state();
         let mut trace = None;
-        for &id in &prompt_ids {
-            trace = Some(lowered.step(usize::from(id), &mut st, Some(&mut ring)));
+        let lookup = |i| tail.is_some_and(|n| prompt_ids.len() - i - 1 > usize::from(n));
+        for (i, &id) in prompt_ids.iter().enumerate() {
+            if lookup(i) {
+                gbf_bench::subword_demo::experimental_prompt_step(
+                    &lowered,
+                    id.into(),
+                    &mut st,
+                    &mut ring,
+                    rom.prompt_experiment.as_ref().unwrap(),
+                );
+            } else {
+                trace = Some(lowered.step(usize::from(id), &mut st, Some(&mut ring)));
+            }
         }
         let mut trace = trace.expect("prompt");
         let mut host_seq = Vec::new();
@@ -609,7 +664,23 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
         let mut warm_state = lowered.zero_state();
         let mut warm_ring = lowered.new_hopfield_state().expect("ring");
         for (i, &id) in dev_ids.iter().enumerate() {
-            let expected = lowered.step(usize::from(id), &mut warm_state, Some(&mut warm_ring));
+            // Independently reconstruct the expected write, always advancing
+            // the true state even when the KV projection starts from zero.
+            let before = warm_ring.clone();
+            let mut expected = lowered.step(usize::from(id), &mut warm_state, Some(&mut warm_ring));
+            if lookup(i) {
+                let mut cold = before.clone();
+                expected =
+                    lowered.step(usize::from(id), &mut lowered.zero_state(), Some(&mut cold));
+                if matches!(rom.prompt_experiment, Some(PromptExperiment::Distilled(_))) {
+                    warm_ring = before;
+                    let mut values = [(id % 127 + 1) as i8; 48];
+                    values[1] = -127;
+                    warm_ring.push(&[id as u8; 24], &values);
+                } else {
+                    warm_ring = cold;
+                }
+            }
             let start = emu.m_cycle_count_floor().0;
             run_to(&mut emu, rom.warm_boundary_pc);
             let m = emu.m_cycle_count_floor().0 - start;
@@ -641,7 +712,10 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             if i > 0 && i + 1 < n_ids {
                 assert!(m < 3_600_000, "prefix insert took {m} M");
             }
-            if i == 0 && n_ids > 1 {
+            if i > 0 && lookup(i) {
+                assert!(m < 80_000, "lookup insert took {m} M");
+            }
+            if (i == 0 && n_ids > 1) || lookup(i) {
                 assert!(m < 620_000, "cold insert took {m} M");
                 let sh = rom.layout.shell.unwrap();
                 assert_eq!(

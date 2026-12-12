@@ -1354,15 +1354,26 @@ impl FirstWrite {
         })
     }
 
-    pub(crate) fn build(&self, model: &IntStateLoweredModel) -> Vec<Vec<u8>> {
+    pub(crate) fn build(
+        &self,
+        model: &IntStateLoweredModel,
+        learned: Option<&crate::asm_impl_shell::PromptTable>,
+    ) -> Vec<Vec<u8>> {
         let mut banks = vec![Vec::new(); self.banks];
         for id in 0..model.topology.vocab {
             let mut ring = model.new_hopfield_state();
             let trace = model.step(id, &mut model.zero_state(), ring.as_mut());
             let write = trace.hopfield.expect("Hopfield").write.expect("one write");
             let bank = &mut banks[id / self.rows_per_bank];
-            bank.extend(write.k_bits);
-            bank.extend(write.v_i8.into_iter().map(|x| x as u8));
+            if let Some(table) = learned {
+                let (keys, values) = table.row(id);
+                bank.extend_from_slice(keys);
+                bank.extend(values.iter().map(|&x| x as u8));
+            } else {
+                bank.extend(write.k_bits);
+                bank.extend(write.v_i8.into_iter().map(|x| x as u8));
+            }
+            // UI route hints always describe the cold token projection.
             bank.extend(
                 trace.selected_experts[..self.routes]
                     .iter()

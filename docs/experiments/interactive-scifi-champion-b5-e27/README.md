@@ -10,6 +10,10 @@ Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block
 
 ## Faster state updates and better recall
 
+For the opt-in ROM with 8.24-second mean prefill, see the
+[prompt distillation and online memory experiments](../../../experiments/vsa-memory/associative_probe.md).
+That build processes prompts faster at the cost of higher first-token loss.
+
 The [Recall Champion report](../../../experiments/vsa-memory/runs/champion_recall_report.json)
 records the checkpoint and ROM hashes, selection curve, integer scores, timing
 and parity evidence. This update keeps the 128-slot cache, 32 KiB cartridge RAM,
