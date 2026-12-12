@@ -30,17 +30,27 @@ async function main() {
       fs.renameSync(incoming + ".tmp", incoming);
     }
 
+    if (builds[0].name === "Recall Fast · Orbit") {
+      await status("Launching");
+      await page.keyboard.press("x");
+    }
     await status("Ready");
     await page.locator('[data-speed="1"]').click();
     await click("run");
     await status("Reading");
     await click("toggle");
     await status("Paused");
+    const width = async () => (await page.locator("#screen").boundingBox()).width;
+    const small = await width();
+    await click("reader");
+    assert.ok(await width() > small);
+    assert.equal(await page.locator("#reader").getAttribute("aria-pressed"), "true");
     await page.waitForTimeout(300);
     assert.equal(await page.locator("#status").innerText(), "Paused");
     await page.locator('[data-speed="0"]').click();
     await click("toggle");
     await status("Finished");
+    await click("reader");
     await click("history");
     assert.match(await page.locator("#stories").innerText(), /wisdom/);
     await click("close");

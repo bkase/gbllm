@@ -3,6 +3,7 @@ import {enterPrompt, readStory, shellPage} from "./oracle.js";
 
 const fps = 4194304 / 70224;
 let gb, page, speed = 0, paused = false, timer, last, debt = 0, lastPaint = 0;
+let orbit = false;
 let reported = false, submitting = false;
 // Latch short clicks for a frame even when the browser sends down and up
 // together. Never advance extra frames for manual controls.
@@ -24,7 +25,7 @@ function paint() {
   const done = page && stage === 3 && gb.read(page + 0x8d) === 1;
   const story = done && !reported ? readStory(gb) : null;
   reported = Boolean(done);
-  postMessage({pixels, stage, count: page ? gb.read(page + 0x26) : 0,
+  postMessage({pixels, stage, orbit, count: page ? gb.read(page + 0x26) : 0,
                shell: Boolean(page), story}, [pixels.buffer]);
   lastPaint = performance.now();
 }
@@ -38,7 +39,7 @@ function tick() {
     const now = performance.now();
     // Keep menus readable at normal speed. Only accelerate actual inference.
     const stage = phase();
-    const rate = page && (stage === 0 || stage === 3) ? 1 : speed;
+    const rate = page && (stage === 0 || stage === 3 || stage === 4) ? 1 : speed;
     debt = Math.min(debt + (now - last) * fps * rate / 1000, 60);
     last = now;
     while ((!rate || debt >= 1) && performance.now() - now < 12) {
@@ -56,7 +57,20 @@ self.onmessage = async ({data}) => {
       await init();
       page = shellPage(data.rom);
       gb = new Console(data.rom);
-      for (let i = 0; i < 32; i++) gb.frame(0);
+      // Launch is a real cartridge phase. Let it play at 1× on cold boot,
+      // but fast-forward it before automatic typing or for reduced motion.
+      for (let i = 0; i < 32; i++) {
+        gb.frame(0);
+        if (phase() === 4 && (gb.read(0xff40) & 0x80)) {
+          orbit = true;
+          gb.frame(0); // Finish the first visible frame after LCD enable.
+          break;
+        }
+      }
+      if (orbit && (data.prompt || data.reducedMotion)) {
+        for (let i = 0; i < 128 && phase() === 4; i++) gb.frame(0);
+        gb.frame(0);
+      }
       if (data.prompt) {
         enterPrompt(gb, page, data.prompt);
         submitting = true;

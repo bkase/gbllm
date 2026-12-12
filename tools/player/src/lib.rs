@@ -45,6 +45,11 @@ impl Console {
     }
 
     pub fn read(&self, address: u16) -> u8 {
+        // A debugger read of the finished page must also work if a frame
+        // ends during mode 3, when the CPU would read 0xff from VRAM.
+        if (0x8000..0xa000).contains(&address) {
+            return self.gb.ppu.borrow().vram[usize::from(address - 0x8000)];
+        }
         self.gb.read(address)
     }
 }

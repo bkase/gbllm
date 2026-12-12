@@ -18,7 +18,7 @@
 </svg>
 <header>
   <div class="brand">
-    <svg viewBox="0 0 15 13" aria-hidden="true" shape-rendering="crispEdges"><path fill="#5942d5" d="M2 0h2v2h2v1h3V2h2V0h2v2h-2v2h2v2h2v5h-2V9h-1v2H3V9H2v2H0V6h2V4h2V2H2zM2 11h3v2H2zm8 0h3v2h-3z"/><path fill="white" d="M4 6h2v2H4zm5 0h2v2H9z"/></svg>
+    <svg viewBox="0 0 15 13" aria-hidden="true" shape-rendering="crispEdges"><path fill="#79dfe4" d="M2 0h2v2h2v1h3V2h2V0h2v2h-2v2h2v2h2v5h-2V9h-1v2H3V9H2v2H0V6h2V4h2V2H2zM2 11h3v2H2zm8 0h3v2h-3z"/><path fill="#0a1321" d="M4 6h2v2H4zm5 0h2v2H9z"/></svg>
     <b>GBLLM</b><span>ROM Player</span>
   </div>
   <div class="tools">
@@ -31,7 +31,7 @@
   <div class="handheld" aria-label="Pocket Oracle handheld">
     <div class="lip"></div>
     <div class="bezel">
-      <div class="matrix">DOT MATRIX DISPLAY</div>
+      <div class="matrix">ORBIT · DOT MATRIX</div>
       <span class="power">POWER</span>
       <div class="glass"><canvas id="screen" width="160" height="144" aria-label="Live Game Boy display"></canvas></div>
     </div>
@@ -87,7 +87,10 @@
       </div>
     </div>
     <div class="shortcuts"><span><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> Move</span><span><kbd>X</kbd> A</span><span><kbd>Z</kbd> B</span><span><kbd>Enter</kbd> Start</span><span><kbd>Shift</kbd> Select</span></div>
-    <button id="history"><svg><use href="#clock"/></svg>Run history <span id="total">0</span></button>
+    <div class="line extras">
+      <button id="history"><svg><use href="#clock"/></svg>Run history <span id="total">0</span></button>
+      <button id="reader" aria-pressed="false" aria-controls="screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>Reading view</button>
+    </div>
   </section>
 </main>
 <dialog id="runs">

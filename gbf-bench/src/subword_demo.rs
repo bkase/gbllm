@@ -21,9 +21,10 @@ use gbf_foundation::sha256;
 use gbf_hw::joypad::Button;
 use gbf_kernel::asm_impl_shell::PromptExperiment;
 use gbf_kernel::asm_impl_shell::oracle::{
-    ORACLE_CARET_OAM, ORACLE_KB_WINDOW_ROW, ORACLE_PHASE_DONE, ORACLE_STATE_DONE,
-    ORACLE_STATE_TYPING, ORACLE_STORY_CHECK_ROWS, ORACLE_STORY_COLS, ORACLE_STORY_FIRST_ROW,
-    ORACLE_WINDOW_MAP, OracleStoryEngine, OracleStoryLayout, oracle_caret_yx, oracle_story_layout,
+    ORACLE_CARET_OAM, ORACLE_KB_WINDOW_ROW, ORACLE_PHASE_ADDR, ORACLE_PHASE_DONE,
+    ORACLE_STATE_DONE, ORACLE_STATE_TYPING, ORACLE_STORY_CHECK_ROWS, ORACLE_STORY_COLS,
+    ORACLE_STORY_FIRST_ROW, ORACLE_WINDOW_MAP, OracleStoryEngine, OracleStoryLayout,
+    oracle_caret_yx, oracle_story_layout,
 };
 use gbf_kernel::asm_impl_shell::{
     BG_MAP_BASE, BG_MAP_STRIDE, KB_CELLS, KB_COLS, KB_ROWS, SHELL_PROMPT_CAP, SUBWORD_CURSOR_TILE,
@@ -829,7 +830,7 @@ pub fn run_typed_subword_shell_session(
         && emu.peek(w.phase).map_err(emu_err)? == ORACLE_PHASE_DONE
         && read_oracle_story(&emu)? == bg
         && emu
-            .peek_range(ORACLE_WINDOW_MAP + 2, 7)
+            .peek_range(ORACLE_PHASE_ADDR, 7)
             .map_err(emu_err)?
             .as_slice()
             == b"THE END";

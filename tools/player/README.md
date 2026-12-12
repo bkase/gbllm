@@ -22,6 +22,18 @@ as gbf-emu without the native runner's tracing overhead.
 
 ## Try a build
 
+**Recall Fast · Orbit** uses the Refined model with a new cartridge interface.
+Place its build at `student_scifi_fast_refined/Pocket-Oracle-Orbit.gb` under
+the artifacts directory for it to appear first. Press any handheld button
+to skip the 96-frame launch. **Run prompt** and the browser's reduced-motion
+preference fast-forward the launch automatically.
+
+The top bar counts completed prompt tokens while reading, then generated
+tokens while writing. The lower bar estimates the next pass from previous
+timings. It stops short of full until the model actually finishes the pass.
+**Reading view** hides the handheld controls and enlarges the live screen.
+Toggle it again to return. Keyboard shortcuts work in either view.
+
 * Use **Cartridge** to switch builds. **Load ROM** and drag-and-drop open a
   local `.gb` in the browser without uploading it. The eight hex digits
   under the title identify the cartridge's SHA-256 digest.
@@ -75,10 +87,11 @@ cargo fmt --manifest-path tools/player/Cargo.toml --check
 cargo clippy --manifest-path tools/player/Cargo.toml --locked \
   --target wasm32-unknown-unknown --target-dir target/player -- -D warnings
 node tools/player/check.mjs ~/gbllm-spark/training/artifacts/student_scifi_fast_refined/rom.gb
+node tools/player/check.mjs ~/gbllm-spark/training/artifacts/student_scifi_fast_refined/Pocket-Oracle-Orbit.gb --orbit
 ```
 
-The last check requires Node 22.7+ and the Refined ROM. It sends real
-joypad input and checks the 24-token dragon story, Start reset and a
+The Node checks require Node 22.7+ and the respective ROMs. They send real
+joypad input and check the 24-token dragon story, Start reset and a
 20-character punctuation prompt. For browser integration, use a running
 player with Refined and Original installed, and Playwright on Node's module
 path. Run `node tools/player/browser-test.cjs`. Set `CHROMIUM` to override

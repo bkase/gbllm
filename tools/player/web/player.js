@@ -4,8 +4,11 @@ const $ = id => document.getElementById(id);
 const screen = $("screen").getContext("2d", {alpha: false});
 const image = screen.createImageData(160, 144);
 const colors = new Uint32Array(image.data.buffer);
-const palette = new Uint32Array(new Uint8Array([
+const classic = new Uint32Array(new Uint8Array([
   183, 199, 133, 255, 134, 163, 96, 255, 66, 94, 63, 255, 28, 47, 37, 255,
+]).buffer);
+const orbit = new Uint32Array(new Uint8Array([
+  226, 245, 246, 255, 112, 205, 216, 255, 51, 79, 110, 255, 10, 21, 39, 255,
 ]).buffer);
 const examples = ["The ancient dragon", "The alien said", "Leo found a map", "The robot opened",
   "A spaceship landed", "Deep in the forest", "In a magic garden", "A robot named Kim"];
@@ -101,6 +104,7 @@ function boot(prompt = "") {
   session.onmessage = ({data}) => {
     if (session !== worker) return;
     if (data.error) return failed(data.error);
+    const palette = data.orbit ? orbit : classic;
     for (let i = 0; i < data.pixels.length; i++) {
       colors[i] = palette[data.pixels[i]];
     }
@@ -114,11 +118,12 @@ function boot(prompt = "") {
     }
     if (data.story) saveStory(data.story);
     if (paused) return;
-    if (stage === 1) status("Reading", "busy");
+    if (stage === 4) status("Launching", "busy");
+    else if (stage === 1) status("Reading", "busy");
     else if (stage === 2) status("Writing · " + data.count, "busy");
     else status(stage === 3 ? "Finished" : shell ? "Ready" : "Playing", "on");
   };
-  worker.postMessage({rom, speed, prompt});
+  worker.postMessage({rom, speed, prompt, reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches});
 }
 async function load(record, file) {
   if (!record) return;
@@ -194,6 +199,11 @@ $("toggle").onclick = () => {
   if (paused) status("Paused");
   worker.postMessage({paused});
   refresh();
+};
+$("reader").onclick = () => {
+  const reading = document.querySelector("main").classList.toggle("reading");
+  $("reader").setAttribute("aria-pressed", reading);
+  if (matchMedia("(max-width: 734px)").matches) $("screen").scrollIntoView({block: "center"});
 };
 $("history").onclick = () => $("runs").showModal();
 $("close").onclick = () => $("runs").close();

@@ -2673,7 +2673,6 @@ pub fn build_state_subword_shell_rom_with_prompt_experiment(
     // generated-head tail packer (neither depends on bank numbering).
     let oracle_cfg = oracle::OracleConfig {
         n_gen_tokens,
-        mem_src: layout.hopfield.map(|hw| hw.valid_len),
         k_pre_seed: 64,
         k_full_seed: 136,
     };
@@ -3014,7 +3013,6 @@ pub fn build_state_subword_shell_rom_with_prompt_experiment(
         &mut asm,
         &sh,
         &oracle::OracleWram::at(&sh),
-        oracle_cfg,
         sh.tfull,
         tw.token_len,
     );

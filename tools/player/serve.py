@@ -25,6 +25,7 @@ def presets(art):
     runs = ROOT / "target/refast"
     previous = art / "recall_associative_experiments/rom"
     return {
+        "Recall Fast · Orbit": art / "student_scifi_fast_refined/Pocket-Oracle-Orbit.gb",
         "Recall Fast · Refined": art / "student_scifi_fast_refined/rom.gb",
         "Recall Fast · Original": previous / "Recall-Fast.gb",
         "Recall Fast · Openings": runs / "openings/rom.gb",
