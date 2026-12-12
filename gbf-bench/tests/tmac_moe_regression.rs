@@ -206,6 +206,11 @@ fn run_poisoned_sram_one_token_gate(
     );
     let pg = rom.layout.paged.expect("paged layout");
     assert_eq!(
+        emu.peek_range(pg.best_logit, 3).unwrap(),
+        trace.topk_heap[0].logit.to_le_bytes()[..3],
+        "best logit must match the last occupied sorted heap slot"
+    );
+    assert_eq!(
         usize::from(emu.peek(pg.heap_count).expect("heap count")),
         trace.topk_heap.len()
     );
@@ -585,4 +590,104 @@ fn tmac_moe_e27_v1024_max_bank_tail_packed_gen_head_is_bit_exact_and_fast() {
         steady_secs <= 12.5,
         "E=27 steady DMG latency {steady_secs:.2} s/tok exceeded 12.5 s/tok target"
     );
+}
+
+#[test]
+fn norm_and_projection_rounding_saturation_and_wide_scales_match_device() {
+    use gbf_bench::stateful::run_state_rom_gate_lowered;
+    use gbf_kernel::model_ref::{BlockWeights, TernaryLayer};
+    use gbf_kernel::state_model_ref::AccWidth;
+
+    let t = StateTopology {
+        n_blocks: 1,
+        d_ff: 384,
+        ..StateTopology::ARM_B
+    };
+    let d = t.d_model;
+    let zero = || TernaryLayer::new(d, d, vec![0; d * d], vec![1; d]).unwrap();
+    // Constant residual => normalized +16. One tap tests products
+    // 112, 128 and 144 around the rounding tie, and 2024*16 = 126.5
+    // grid units. Full rows force both operands above 255.
+    let mut weights = vec![1; d * t.d_ff];
+    let scales = [7, 8, 9, 2023, 2024, 2025, 4095, 4096, u16::MAX];
+    let mut up_scales = vec![256; t.d_ff];
+    up_scales[t.d_ff - 1] = 17; // 1024 * 17 exercises the wide accumulator with a byte scale.
+    for (i, &scale) in scales.iter().enumerate() {
+        for (row, sign) in [(2 * i, 1), (2 * i + 1, -1)] {
+            weights[row * d..(row + 1) * d].fill(0);
+            weights[row * d] = sign;
+            up_scales[row] = scale;
+        }
+    }
+    let up = TernaryLayer::new(t.d_ff, d, weights, up_scales).unwrap();
+    // Alternate signs and straddle the fast-path scale limit at 255.
+    let down = TernaryLayer::new(
+        d,
+        t.d_ff,
+        (0..d * t.d_ff)
+            .map(|i| if (i / t.d_ff) % 2 == 0 { 1 } else { -1 })
+            .collect(),
+        (0..d).map(|i| if i % 4 < 2 { 255 } else { 256 }).collect(),
+    )
+    .unwrap();
+    // The second input has RMS divisor r=127. The first six magnitudes
+    // straddle the first norm threshold (254 * 4 == 8 * 127) on both signs.
+    let mut embedding = vec![1.0; d * t.vocab];
+    embedding[d..2 * d].fill(134.0 / 32.0);
+    for (dst, raw) in embedding[d..].iter_mut().zip([3, 4, 5, -3, -4, -5]) {
+        *dst = raw as f32 / 32.0;
+    }
+    // For r=2,120,000 the first search probe T[64] = 1016*r exceeds
+    // 2^31. A byte-swapped clamp would accept bit 6 instead of rejecting it.
+    embedding[2 * d..3 * d].fill(2_120_000.0 / 32.0);
+    // Exercise both boundaries of the word-square path. 255*255*2
+    // requires all 17 cross-term bits, and the sum spans more than u32.
+    for (i, raw) in [2047, 2048, 65535, 65536].into_iter().enumerate() {
+        let start = (3 + i) * d;
+        embedding[start..start + d].fill(raw as f32 / 32.0);
+        embedding[start] *= -1.0;
+    }
+    let ck = StateCheckpoint::new(
+        t,
+        embedding,
+        zero(),
+        zero(),
+        vec![128; d],
+        vec![BlockWeights { up, down }],
+    )
+    .unwrap();
+    let model = IntStateLoweredModel::lower(&ck).unwrap();
+    assert_eq!(model.down_width, AccWidth::I24);
+    let trace = model.forward(0, &mut model.zero_state());
+    assert_eq!(&trace.block0_up_acc[..4], &[16, -16, 16, -16]);
+    assert_eq!(trace.block0_up_acc[t.d_ff - 1], 1024);
+    assert!(trace.block0_down_acc[0] > 32767);
+    assert!(trace.block0_down_acc[1] < -32768);
+    let tie = model.forward(1, &mut model.zero_state());
+    assert_eq!(&tie.block0_norm_act[..6], &[128, 129, 129, 128, 127, 127]);
+    let large = model.forward(2, &mut model.zero_state());
+    assert_eq!(large.block0_norm_act, vec![144; d]);
+    assert!(trace.block0_down_acc[0] * 255 >= 1 << 23);
+    let cases = (0..7)
+        .map(|id| (0, id, model.zero_state()))
+        .collect::<Vec<_>>();
+    for lowering in [WeightLowering::TmacPacked, WeightLowering::V3] {
+        let report = run_state_rom_gate_lowered(&model, &cases, lowering).unwrap();
+        assert!(report.all_byte_exact, "{lowering:?}: {:?}", report.runs);
+    }
+}
+
+#[test]
+fn sram_topk_keeps_lowest_ids_across_pages_when_all_logits_tie() {
+    use gbf_kernel::state_model_ref::synthetic_state_checkpoint_with;
+    let ck = synthetic_state_checkpoint_with(StateTopology::D1024_DENSE, 0x7030);
+    let mut model = IntStateLoweredModel::lower(&ck).unwrap();
+    model.head_i8.fill(0);
+    let rom = build_state_one_token_rom_with_paged_head_storage(
+        &model,
+        WeightLowering::TmacPacked,
+        PagedHeadStorage::SramFull,
+    )
+    .unwrap();
+    run_poisoned_sram_one_token_gate(&rom, &model, 7);
 }

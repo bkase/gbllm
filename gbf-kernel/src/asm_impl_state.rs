@@ -199,12 +199,8 @@ const HRAM_TMAC_BEST_LO: u8 = 0xAB; // 2 bytes: best signed i16 score in ternary
 const HRAM_TMAC_BEST_HI: u8 = 0xAC;
 const HRAM_TMAC_BEST_E: u8 = 0xAD; // 1 byte: best expert index in ternary_norm router
 const HRAM_TMAC_CUR_E: u8 = 0xAE; // 1 byte: current expert index in ternary_norm router
-// Fast norm24 7-trial threshold search + quarter-square mul16x8 HRAM scratch (0xFFB0..=0xFFB7).
-// Disjoint from T-MAC FFN/head scratch (0xFF90..=0xFFAE) and stack.
-const HRAM_N24_V0: u8 = 0xB0; // 4 bytes: 254 * |x| (u32 LE, <= 0x7F000000)
-const HRAM_N24_V1: u8 = 0xB1;
-const HRAM_N24_V2: u8 = 0xB2;
-const HRAM_N24_V3: u8 = 0xB3;
+// norm24 doubling carry and quarter-square mul16x8 scratch, disjoint from T-MAC.
+const HRAM_N24_T3: u8 = 0xB3;
 const HRAM_QSQ_X: u8 = 0xB4; // 1 byte: multiplier x in quarter-square mul16x8
 const HRAM_QSQ_LO: u8 = 0xB5; // 1 byte: low product byte P0_lo
 const HRAM_QSQ_MID: u8 = 0xB6; // 1 byte: P0_hi carry byte
@@ -219,7 +215,7 @@ const OEP_A: u16 = 0xC388; // 5 bytes out-epilogue product
 const XP2: u16 = 0xC390; // 2 bytes secondary pointer
 const YPTR: u16 = 0xC394; // 2 bytes y dump pointer
 const SC2: u16 = 0xC396; // 2 bytes out-epilogue scale
-const ROWCNT2: u16 = 0xC398; // 2 bytes 16-bit row counter (d_ff rows)
+
 const CHUNK_CNT: u16 = 0xC39A; // 1 byte chunk-run loop counter
 const CHUNK_BANK: u16 = 0xC39C; // 2 bytes chunk-run bank number (lo, hi)
 // V2 dispatch scratch (only live during a `matvec_v2` walk; the handlers never
@@ -1139,6 +1135,62 @@ fn emit_udiv16_odd(asm: &mut ModelAsm, odd: u16) {
     asm.i(Instr::Ret { cond: None });
 }
 
+/// Accumulate (256*D + E)^2 using the first two pages of the direct
+/// square table for E² and D². Only the cross term needs a multiply.
+/// The full 17 bits of 2*D*E contribute at byte offset one.
+fn emit_square_word(asm: &mut ModelAsm) {
+    let page = (SQ2048_BANK_ADDR >> 8) as u8;
+    asm.i(Instr::Push {
+        src: Reg16Stack::DE,
+    });
+    ld_rr(asm, Reg8::A, Reg8::D);
+    ld_r_imm(asm, Reg8::D, 0);
+    asm.call("mul16x8");
+    asm.i(Instr::AddHl { src: Reg16Data::HL });
+    asm.i(Instr::Rl {
+        target: CbTarget::Reg(Reg8::C),
+    });
+    ld_rr(asm, Reg8::B, Reg8::H);
+    ld_rr(asm, Reg8::A, Reg8::L);
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::DE,
+    });
+    // Add the cross term C:B:A to the upper three bytes of D²:E².
+    // All intervening LD instructions preserve the carry chain.
+    ld_rr(asm, Reg8::L, Reg8::E);
+    ld_r_imm(asm, Reg8::H, page + 1);
+    asm.i(Instr::AddA {
+        src: AluSrc8::HlIndirect,
+    });
+    ld_rr(asm, Reg8::E, Reg8::A);
+    ld_r_imm(asm, Reg8::H, page);
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    ld_rr(asm, Reg8::L, Reg8::D);
+    ld_rr(asm, Reg8::D, Reg8::A);
+    for (reg, high) in [(Reg8::B, page), (Reg8::C, page + 1)] {
+        ld_r_imm(asm, Reg8::H, high);
+        ld_rr(asm, Reg8::A, reg);
+        asm.i(Instr::AdcA {
+            src: AluSrc8::HlIndirect,
+        });
+        ld_rr(asm, reg, Reg8::A);
+    }
+    ld16(asm, Reg16Data::HL, NORM_SS7);
+    for (i, reg) in [Reg8::D, Reg8::E, Reg8::B, Reg8::C].into_iter().enumerate() {
+        asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+        let src = AluSrc8::Reg(reg);
+        asm.i(if i == 0 {
+            Instr::AddA { src }
+        } else {
+            Instr::AdcA { src }
+        });
+        asm.i(Instr::LdReg16AddrFromA {
+            dst: Reg16Addr::Hli,
+        });
+    }
+    carry_ripple(asm, NORM_SS7 + 4, 3);
+}
+
 /// `norm24`: X (i24 x d_model at `l.x`) -> ACT (u8 zp128 x d_model), the
 /// canonical integer norm+activation-quant on the widened residual.
 /// `mean = floor(ss / d_model)` runs as `>> k` for the power-of-two factor
@@ -1245,12 +1297,12 @@ fn emit_norm_quant24(
         asm.i(Instr::OrA {
             src: AluSrc8::Reg(Reg8::A),
         });
-        asm.jr(Some(Cond::NZ), "n24_sq_slow");
+        asm.jp(Some(Cond::NZ), "n24_sq_slow");
         ld_rr(asm, Reg8::A, Reg8::D);
         asm.i(Instr::CpA {
             src: AluSrc8::Imm(8),
         });
-        asm.jr(Some(Cond::NC), "n24_sq_slow");
+        asm.jr(Some(Cond::NC), "n24_sq_word");
         // H = 0x60 + 4 * D, L = E; read sq[0..3] via `inc h`.
         asm.i(Instr::AddA {
             src: AluSrc8::Reg(Reg8::A),
@@ -1285,6 +1337,9 @@ fn emit_norm_quant24(
         });
         a_to(asm, NORM_SS7 + 2);
         carry_ripple(asm, NORM_SS7 + 3, 4);
+        asm.jp(None, "n24_sq_done");
+        asm.label("n24_sq_word");
+        emit_square_word(asm);
         asm.jp(None, "n24_sq_done");
         asm.label("n24_sq_slow");
     }
@@ -1387,72 +1442,39 @@ fn emit_norm_quant24(
         // canary; dead before FFN LUT build or SramFull head init). Since
         // 254*|x| <= 254*8,388,608 = 0x7F000000 < 0x80000000 for every signed i24,
         // clamping any threshold >= 0x80000000 to 0x80000000 is bit-exact.
-        mem_copy(asm, DIV5_T1, NORM_D5, 4); // cur = 8*r (< 2^26 < 0x80000000)
+        // Keep the running threshold in E:D:C:B for all 127 entries.
+        let limbs = [Reg8::B, Reg8::C, Reg8::D, Reg8::E];
+        for (i, reg) in limbs.into_iter().enumerate() {
+            a_from(asm, NORM_D5 + i as u16);
+            ld_rr(asm, reg, Reg8::A);
+        }
         ld_r_imm(asm, Reg8::L, 1);
         asm.label("n24_tbuild");
         ld_r_imm(asm, Reg8::H, 0xA1);
-        a_from(asm, DIV5_T1);
-        asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-        asm.i(Instr::Inc8 {
-            dst: IncDec8Target::Reg(Reg8::H),
-        });
-        a_from(asm, DIV5_T1 + 1);
-        asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-        asm.i(Instr::Inc8 {
-            dst: IncDec8Target::Reg(Reg8::H),
-        });
-        a_from(asm, DIV5_T1 + 2);
-        asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-        asm.i(Instr::Inc8 {
-            dst: IncDec8Target::Reg(Reg8::H),
-        });
-        a_from(asm, DIV5_T1 + 3);
-        asm.i(Instr::Ld8HlFromReg { src: Reg8::A });
-
-        // cur += 16*r (4-byte unsigned add); clamp to 0x80000000 on carry or bit7.
-        a_from(asm, DIV5_T1);
-        ld_rr(asm, Reg8::C, Reg8::A);
-        a_from(asm, NORM_D25);
-        asm.i(Instr::AddA {
-            src: AluSrc8::Reg(Reg8::C),
-        });
-        a_to(asm, DIV5_T1);
-        a_from(asm, DIV5_T1 + 1);
-        ld_rr(asm, Reg8::C, Reg8::A);
-        a_from(asm, NORM_D25 + 1);
-        asm.i(Instr::AdcA {
-            src: AluSrc8::Reg(Reg8::C),
-        });
-        a_to(asm, DIV5_T1 + 1);
-        a_from(asm, DIV5_T1 + 2);
-        ld_rr(asm, Reg8::C, Reg8::A);
-        a_from(asm, NORM_D25 + 2);
-        asm.i(Instr::AdcA {
-            src: AluSrc8::Reg(Reg8::C),
-        });
-        a_to(asm, DIV5_T1 + 2);
-        a_from(asm, DIV5_T1 + 3);
-        ld_rr(asm, Reg8::C, Reg8::A);
-        a_from(asm, NORM_D25 + 3);
-        asm.i(Instr::AdcA {
-            src: AluSrc8::Reg(Reg8::C),
-        });
-        a_to(asm, DIV5_T1 + 3);
-        asm.jr(Some(Cond::C), "n24_tclamp");
+        for (i, reg) in limbs.into_iter().enumerate() {
+            if i != 0 {
+                asm.i(Instr::Inc8 {
+                    dst: IncDec8Target::Reg(Reg8::H),
+                });
+            }
+            asm.i(Instr::Ld8HlFromReg { src: reg });
+            a_from(asm, NORM_D25 + i as u16);
+            let src = AluSrc8::Reg(reg);
+            asm.i(if i == 0 {
+                Instr::AddA { src }
+            } else {
+                Instr::AdcA { src }
+            });
+            ld_rr(asm, reg, Reg8::A);
+        }
+        // cur <= 2^31 and step = 16*r <= 2^27, so u32 cannot wrap.
         asm.i(Instr::Bit {
             bit: BitIndex::B7,
             target: CbTarget::Reg(Reg8::A),
         });
         asm.jr(Some(Cond::Z), "n24_tnext");
-        asm.label("n24_tclamp");
-        asm.i(Instr::XorA {
-            src: AluSrc8::Reg(Reg8::A),
-        });
-        a_to(asm, DIV5_T1);
-        a_to(asm, DIV5_T1 + 1);
-        a_to(asm, DIV5_T1 + 2);
-        ld_r_imm(asm, Reg8::A, 0x80);
-        a_to(asm, DIV5_T1 + 3);
+        ld16(asm, Reg16Data::BC, 0);
+        ld16(asm, Reg16Data::DE, 0x0080); // E is the most significant byte of E:D:C:B.
         asm.label("n24_tnext");
         asm.i(Instr::Inc8 {
             dst: IncDec8Target::Reg(Reg8::L),
@@ -1472,7 +1494,7 @@ fn emit_norm_quant24(
     ptr_init(asm, OPTR, l.act);
     asm.label("n24_p2");
     if uses_sram {
-        // Compute V = 254 * |x| = (|x| << 8) - (|x| << 1) into HRAM_N24_V0..V3
+        // Compute V = 254 * |x| = (|x| << 8) - (|x| << 1) into E:D:C:B
         // (unsigned u32 <= 0x7F000000).
         a_from(asm, XP2);
         ld_rr(asm, Reg8::L, Reg8::A);
@@ -1494,7 +1516,7 @@ fn emit_norm_quant24(
         a_to(asm, XP2);
         ld_rr(asm, Reg8::A, Reg8::H);
         a_to(asm, XP2 + 1);
-        // Double (E:D:C) into B:E:D:C? Keep a2:a1:a0 in HRAM first, shift in regs:
+        // Double E:D:C into t3:L:H:B, retaining the original bytes.
         // (a << 8) has bytes [0, a0, a1, a2]. (a << 1) has bytes [t0, t1, t2, t3].
         // t0 = a0 << 1; V0 = 0 - t0 (borrow in carry).
         ld_rr(asm, Reg8::A, Reg8::C);
@@ -1511,7 +1533,7 @@ fn emit_norm_quant24(
         ld_r_imm(asm, Reg8::A, 0);
         asm.i(Instr::Rla);
         asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(HRAM_N24_V3), // temp hold t3
+            offset: HighDirectOffset::new(HRAM_N24_T3), // temp hold t3
         });
         // V0 = 0 - B (t0)
         asm.i(Instr::XorA {
@@ -1520,101 +1542,58 @@ fn emit_norm_quant24(
         asm.i(Instr::SubA {
             src: AluSrc8::Reg(Reg8::B),
         });
-        asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(HRAM_N24_V0),
-        });
+        ld_rr(asm, Reg8::B, Reg8::A);
         // V1 = a0 (C) - t1 (H) - borrow
         ld_rr(asm, Reg8::A, Reg8::C);
         asm.i(Instr::SbcA {
             src: AluSrc8::Reg(Reg8::H),
         });
-        asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(HRAM_N24_V1),
-        });
+        ld_rr(asm, Reg8::C, Reg8::A);
         // V2 = a1 (D) - t2 (L) - borrow
         ld_rr(asm, Reg8::A, Reg8::D);
         asm.i(Instr::SbcA {
             src: AluSrc8::Reg(Reg8::L),
         });
-        asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(HRAM_N24_V2),
-        });
-        // V3 = a2 (E) - t3 - borrow (preserve borrow across loading t3!)
-        asm.i(Instr::Push {
-            src: Reg16Stack::AF,
-        });
+        ld_rr(asm, Reg8::D, Reg8::A);
+        // LDH and LD preserve the borrow. H is free after V1.
         asm.i(Instr::LdAFromHighDirect {
-            offset: HighDirectOffset::new(HRAM_N24_V3),
+            offset: HighDirectOffset::new(HRAM_N24_T3),
         });
-        ld_rr(asm, Reg8::C, Reg8::A); // C = t3
-        asm.i(Instr::Pop {
-            dst: Reg16Stack::AF,
-        });
+        ld_rr(asm, Reg8::H, Reg8::A);
         ld_rr(asm, Reg8::A, Reg8::E);
         asm.i(Instr::SbcA {
-            src: AluSrc8::Reg(Reg8::C),
+            src: AluSrc8::Reg(Reg8::H),
         });
-        asm.i(Instr::LdHighDirectFromA {
-            offset: HighDirectOffset::new(HRAM_N24_V3),
-        });
+        ld_rr(asm, Reg8::E, Reg8::A);
 
-        // 7-trial exact binary search for q in 0..=127 (bits 6..=0):
-        // accept cand = B | bit iff V >= T[cand].
-        ld_r_imm(asm, Reg8::B, 0);
+        // L is both the trial quotient and the threshold index. Subtract
+        // low to high, preserving borrow across INC H and LD. Equality
+        // accepts the trial bit, including exact half-way rounding ties.
+        ld_r_imm(asm, Reg8::L, 0);
         for bit_idx in (0..7u8).rev() {
-            let mask = 1u8 << bit_idx;
+            let bit = BitIndex::new(bit_idx).expect("quotient bit");
+            let target = CbTarget::Reg(Reg8::L);
             let accept = format!("n24_acc_{bit_idx}");
-            let reject = format!("n24_rej_{bit_idx}");
+            asm.i(Instr::Set { bit, target });
+            ld_r_imm(asm, Reg8::H, 0xA1);
             ld_rr(asm, Reg8::A, Reg8::B);
-            asm.i(Instr::OrA {
-                src: AluSrc8::Imm(mask),
-            });
-            ld_rr(asm, Reg8::L, Reg8::A);
-            ld_r_imm(asm, Reg8::H, 0xA4);
-            asm.i(Instr::LdAFromHighDirect {
-                offset: HighDirectOffset::new(HRAM_N24_V3),
-            });
-            asm.i(Instr::CpA {
+            asm.i(Instr::SubA {
                 src: AluSrc8::HlIndirect,
             });
-            asm.jr(Some(Cond::C), &reject);
-            asm.jr(Some(Cond::NZ), &accept);
-            asm.i(Instr::Dec8 {
-                dst: IncDec8Target::Reg(Reg8::H),
-            });
-            asm.i(Instr::LdAFromHighDirect {
-                offset: HighDirectOffset::new(HRAM_N24_V2),
-            });
-            asm.i(Instr::CpA {
-                src: AluSrc8::HlIndirect,
-            });
-            asm.jr(Some(Cond::C), &reject);
-            asm.jr(Some(Cond::NZ), &accept);
-            asm.i(Instr::Dec8 {
-                dst: IncDec8Target::Reg(Reg8::H),
-            });
-            asm.i(Instr::LdAFromHighDirect {
-                offset: HighDirectOffset::new(HRAM_N24_V1),
-            });
-            asm.i(Instr::CpA {
-                src: AluSrc8::HlIndirect,
-            });
-            asm.jr(Some(Cond::C), &reject);
-            asm.jr(Some(Cond::NZ), &accept);
-            asm.i(Instr::Dec8 {
-                dst: IncDec8Target::Reg(Reg8::H),
-            });
-            asm.i(Instr::LdAFromHighDirect {
-                offset: HighDirectOffset::new(HRAM_N24_V0),
-            });
-            asm.i(Instr::CpA {
-                src: AluSrc8::HlIndirect,
-            });
-            asm.jr(Some(Cond::C), &reject);
+            for reg in [Reg8::C, Reg8::D, Reg8::E] {
+                asm.i(Instr::Inc8 {
+                    dst: IncDec8Target::Reg(Reg8::H),
+                });
+                ld_rr(asm, Reg8::A, reg);
+                asm.i(Instr::SbcA {
+                    src: AluSrc8::HlIndirect,
+                });
+            }
+            asm.jr(Some(Cond::NC), &accept);
+            asm.i(Instr::Res { bit, target });
             asm.label(&accept);
-            ld_rr(asm, Reg8::B, Reg8::L);
-            asm.label(&reject);
         }
+        ld_rr(asm, Reg8::B, Reg8::L);
     } else {
         // Legacy non-SRAM path: per-lane 40-bit division via `udiv_norm5`.
         // DIV5_NUM = |x| * 254 + 8r  =  (|x| << 8) - (|x| << 1) + NORM_D5
@@ -3717,116 +3696,132 @@ fn emit_moe_bank0_routines(asm: &mut ModelAsm, lowering: WeightLowering) {
     }
 }
 
-/// `up_ep16`: DE = scale-table pointer; ROWCNT2 preset to the row count
-/// (16-bit, so d_ff can exceed 255). For each row:
+/// `up_ep16`: DE = scale-table pointer in the mapped params bank.
 /// ACT[row] = GELU_LUT[127 + clamp(round_half_away(scale*acc / 256), -127, 127)].
-/// Caller maps the params bank first (GELU LUT itself lives in bank 0).
 fn emit_up_epilogue16(asm: &mut ModelAsm, l: &StateWramLayout) {
-    use crate::asm_impl_model::MUL_R;
     asm.label("up_ep16");
-    ld_rr(asm, Reg8::A, Reg8::E);
-    a_to(asm, SPTR);
-    ld_rr(asm, Reg8::A, Reg8::D);
-    a_to(asm, SPTR + 1);
-    ptr_init(asm, IPTR, l.acc);
-    ptr_init(asm, OPTR, l.act);
+    ld16(asm, Reg16Data::HL, l.acc);
+    ld16(asm, Reg16Data::BC, l.act);
     asm.label("upe16_loop");
-    load_de_via_ptr(asm, IPTR);
-    abs_de_store_sign(asm);
-    ld_rr(asm, Reg8::B, Reg8::D);
-    ld_rr(asm, Reg8::C, Reg8::E);
-    load_de_via_ptr(asm, SPTR);
-    asm.call("mul16");
-    // p = min(127, (MUL_R + 128) >> 8)
-    a_from(asm, MUL_R);
-    asm.i(Instr::AddA {
-        src: AluSrc8::Imm(128),
+    // Park the three advancing cursors on the ordinary stack during math.
+    asm.i(Instr::Push {
+        src: Reg16Stack::BC,
     });
-    a_from(asm, MUL_R + 1);
+    for reg in [Reg8::C, Reg8::B] {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        ld_rr(asm, reg, Reg8::A);
+    }
+    asm.i(Instr::Push {
+        src: Reg16Stack::HL,
+    });
+    ld_rr(asm, Reg8::H, Reg8::D);
+    ld_rr(asm, Reg8::L, Reg8::E);
+    ld_rr(asm, Reg8::D, Reg8::B);
+    ld_rr(asm, Reg8::E, Reg8::C);
+    for reg in [Reg8::C, Reg8::B] {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        ld_rr(asm, reg, Reg8::A);
+    }
+    asm.i(Instr::Push {
+        src: Reg16Stack::HL,
+    });
+    asm.i(Instr::Bit {
+        bit: BitIndex::B7,
+        target: CbTarget::Reg(Reg8::D),
+    });
+    asm.i(Instr::Push {
+        src: Reg16Stack::AF,
+    });
+    asm.jr(Some(Cond::Z), "upe16_abs");
+    crate::asm_impl_model::negate_de(asm);
+    asm.label("upe16_abs");
+
+    // BC = scale, DE = |acc|. If both operands exceed 255 the result
+    // necessarily saturates. Otherwise a single u16 x u8 product suffices.
+    ld_rr(asm, Reg8::A, Reg8::B);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    ld_rr(asm, Reg8::A, Reg8::C);
+    asm.jr(Some(Cond::Z), "upe16_mul");
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::NZ), "upe16_clamp");
+    ld_rr(asm, Reg8::A, Reg8::E);
+    ld_rr(asm, Reg8::D, Reg8::B);
+    ld_rr(asm, Reg8::E, Reg8::C);
+    asm.label("upe16_mul");
+    asm.call("mul16x8");
+    // C:HL >= 0x7f00 rounds to at least 127. Check before rounding
+    // so even 0xffff cannot wrap the middle byte back to zero.
+    ld_rr(asm, Reg8::A, Reg8::C);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::NZ), "upe16_clamp");
+    ld_rr(asm, Reg8::A, Reg8::H);
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(127),
+    });
+    asm.jr(Some(Cond::NC), "upe16_clamp");
+    ld_rr(asm, Reg8::A, Reg8::L);
+    asm.i(Instr::AddA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    ld_rr(asm, Reg8::A, Reg8::H);
     asm.i(Instr::AdcA {
         src: AluSrc8::Imm(0),
     });
     ld_rr(asm, Reg8::E, Reg8::A);
-    a_from(asm, MUL_R + 2);
-    asm.i(Instr::AdcA {
-        src: AluSrc8::Imm(0),
-    });
-    ld_rr(asm, Reg8::D, Reg8::A);
-    a_from(asm, MUL_R + 3);
-    asm.i(Instr::AdcA {
-        src: AluSrc8::Imm(0),
-    });
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::D),
-    });
-    asm.jr(Some(Cond::NZ), "upe16_clamp");
-    ld_rr(asm, Reg8::A, Reg8::E);
-    asm.i(Instr::CpA {
-        src: AluSrc8::Imm(128),
-    });
-    asm.jr(Some(Cond::C), "upe16_pok");
+    asm.jr(None, "upe16_index");
     asm.label("upe16_clamp");
     ld_r_imm(asm, Reg8::E, 127);
-    asm.label("upe16_pok");
-    // HL = gelu_center +/- E
-    asm.ld16_label(Reg16Data::HL, "gelu_lut", 127);
-    a_from(asm, SIGN);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::A),
+    asm.label("upe16_index");
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::AF,
     });
+    ld_r_imm(asm, Reg8::A, 127);
     asm.jr(Some(Cond::Z), "upe16_plus");
-    ld_rr(asm, Reg8::A, Reg8::L);
     asm.i(Instr::SubA {
         src: AluSrc8::Reg(Reg8::E),
     });
-    ld_rr(asm, Reg8::L, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::H);
-    asm.i(Instr::SbcA {
-        src: AluSrc8::Imm(0),
-    });
-    ld_rr(asm, Reg8::H, Reg8::A);
     asm.jr(None, "upe16_fetch");
     asm.label("upe16_plus");
-    ld_rr(asm, Reg8::A, Reg8::L);
     asm.i(Instr::AddA {
         src: AluSrc8::Reg(Reg8::E),
     });
-    ld_rr(asm, Reg8::L, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::H);
-    asm.i(Instr::AdcA {
-        src: AluSrc8::Imm(0),
-    });
-    ld_rr(asm, Reg8::H, Reg8::A);
     asm.label("upe16_fetch");
-    asm.i(Instr::Ld8RegFromHl { dst: Reg8::C });
-    a_from(asm, OPTR);
-    ld_rr(asm, Reg8::L, Reg8::A);
-    a_from(asm, OPTR + 1);
-    ld_rr(asm, Reg8::H, Reg8::A);
-    ld_rr(asm, Reg8::A, Reg8::C);
-    asm.i(Instr::LdReg16AddrFromA {
-        dst: Reg16Addr::Hli,
+    ld_rr(asm, Reg8::E, Reg8::A);
+    ld_r_imm(asm, Reg8::D, 0);
+    asm.ld16_label(Reg16Data::HL, "gelu_lut", 0);
+    asm.i(Instr::AddHl { src: Reg16Data::DE });
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::DE,
     });
-    ld_rr(asm, Reg8::A, Reg8::L);
-    a_to(asm, OPTR);
-    ld_rr(asm, Reg8::A, Reg8::H);
-    a_to(asm, OPTR + 1);
-    // 16-bit row counter decrement
-    a_from(asm, ROWCNT2);
-    asm.i(Instr::SubA {
-        src: AluSrc8::Imm(1),
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::HL,
     });
-    a_to(asm, ROWCNT2);
-    ld_rr(asm, Reg8::B, Reg8::A);
-    a_from(asm, ROWCNT2 + 1);
-    asm.i(Instr::SbcA {
-        src: AluSrc8::Imm(0),
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::BC,
     });
-    a_to(asm, ROWCNT2 + 1);
-    asm.i(Instr::OrA {
-        src: AluSrc8::Reg(Reg8::B),
-    });
-    asm.jp(Some(Cond::NZ), "upe16_loop");
+    asm.i(Instr::LdReg16AddrFromA { dst: Reg16Addr::BC });
+    asm.i(Instr::Inc16 { dst: Reg16Data::BC });
+    // Compare both bytes so widths above 255 run to completion.
+    let end = l.act + l.topology.d_ff as u16;
+    for (reg, byte) in [(Reg8::C, end as u8), (Reg8::B, (end >> 8) as u8)] {
+        ld_rr(asm, Reg8::A, reg);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(byte),
+        });
+        asm.jp(Some(Cond::NZ), "upe16_loop");
+    }
     asm.i(Instr::Ret { cond: None });
 }
 
@@ -3889,26 +3884,72 @@ fn emit_down_epilogue24_wide(asm: &mut ModelAsm, l: &StateWramLayout) {
     ptr_init(asm, IPTR, l.acc);
     ptr_init(asm, XPTR, l.x);
     asm.label("d24w_loop");
-    load_via_ptr_to(asm, IPTR, ST_H, 3); // acc (i24 LE)
-    // sign + abs
-    ld_r_imm(asm, Reg8::A, 0);
-    a_to(asm, SIGN);
-    a_from(asm, ST_H + 2);
-    asm.i(Instr::Bit {
-        bit: BitIndex::new(7).expect("bit 7"),
-        target: CbTarget::Reg(Reg8::A),
+    // Read the signed i24 directly. Keep the low word in DE while
+    // taking the magnitude, propagating its borrow into the high byte.
+    emit_load_hl_from(asm, IPTR);
+    for reg in [Reg8::E, Reg8::D, Reg8::C] {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hli,
+        });
+        ld_rr(asm, reg, Reg8::A);
+    }
+    ld_rr(asm, Reg8::A, Reg8::L);
+    a_to(asm, IPTR);
+    ld_rr(asm, Reg8::A, Reg8::H);
+    a_to(asm, IPTR + 1);
+    ld_rr(asm, Reg8::A, Reg8::C);
+    asm.i(Instr::AndA {
+        src: AluSrc8::Imm(0x80),
     });
-    asm.jr(Some(Cond::Z), "d24w_abs");
-    ld_r_imm(asm, Reg8::A, 1);
     a_to(asm, SIGN);
-    neg_mem(asm, ST_H, 3);
-    asm.label("d24w_abs");
-    // m = scale * |acc|: DIV_NUM = MUL_R(lo16 * scale) + (hi8 * scale) << 16
-    a_from(asm, ST_H);
+    asm.jr(Some(Cond::Z), "d24w_abs");
+    crate::asm_impl_model::negate_de(asm);
+    ld_r_imm(asm, Reg8::A, 0);
+    asm.i(Instr::SbcA {
+        src: AluSrc8::Reg(Reg8::C),
+    });
     ld_rr(asm, Reg8::C, Reg8::A);
-    a_from(asm, ST_H + 1);
-    ld_rr(asm, Reg8::B, Reg8::A); // BC = lo16(|acc|)
-    load_de_via_ptr(asm, SPTR); // DE = scale raw
+    asm.label("d24w_abs");
+    ld_rr(asm, Reg8::A, Reg8::C);
+    a_to(asm, ST_H + 2);
+    ld_rr(asm, Reg8::C, Reg8::E);
+    ld_rr(asm, Reg8::B, Reg8::D);
+    load_de_via_ptr(asm, SPTR);
+
+    // A one-byte scale and a two-byte magnitude give an exact u24
+    // product. Form 2*m + 127 in registers, including the 25th bit.
+    a_from(asm, ST_H + 2);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::D),
+    });
+    asm.jr(Some(Cond::NZ), "d24w_full");
+    ld_rr(asm, Reg8::A, Reg8::E);
+    ld_rr(asm, Reg8::D, Reg8::B);
+    ld_rr(asm, Reg8::E, Reg8::C);
+    asm.call("mul16x8");
+    asm.i(Instr::AddHl { src: Reg16Data::HL });
+    asm.i(Instr::Rl {
+        target: CbTarget::Reg(Reg8::C),
+    });
+    ld_r_imm(asm, Reg8::A, 0);
+    asm.i(Instr::Rla);
+    ld_rr(asm, Reg8::B, Reg8::A);
+    ld16(asm, Reg16Data::DE, 127);
+    asm.i(Instr::AddHl { src: Reg16Data::DE });
+    ld_rr(asm, Reg8::A, Reg8::L);
+    a_to(asm, DIV_NUM);
+    ld_rr(asm, Reg8::A, Reg8::H);
+    a_to(asm, DIV_NUM + 1);
+    for (reg, offset) in [(Reg8::C, 2), (Reg8::B, 3)] {
+        ld_rr(asm, Reg8::A, reg);
+        asm.i(Instr::AdcA {
+            src: AluSrc8::Imm(0),
+        });
+        a_to(asm, DIV_NUM + offset);
+    }
+    asm.jp(None, "d24w_div");
+
+    asm.label("d24w_full");
     asm.call("mul16"); // MUL_R = scale * lo16, DE preserved
     mem_copy(asm, DIV_NUM, MUL_R, 4);
     a_from(asm, ST_H + 2); // hi8(|acc|)
@@ -3931,6 +3972,7 @@ fn emit_down_epilogue24_wide(asm: &mut ModelAsm, l: &StateWramLayout) {
     });
     a_to(asm, DIV_NUM);
     carry_ripple(asm, DIV_NUM + 1, 3);
+    asm.label("d24w_div");
     asm.call("udiv254w"); // B:DE = q (u24, exact; no clamp)
     emit_delta_apply24(asm, "d24w_neg", "d24w_add", true);
     a_from(asm, ROWCNT);
@@ -6606,6 +6648,88 @@ fn emit_argmax_fold_pg(asm: &mut ModelAsm, l: &StateWramLayout) {
     });
     asm.jp(Some(Cond::NZ), "axf_loop");
     asm.i(Instr::Ret { cond: None });
+}
+
+/// Scan the complete SRAM head once in ascending ID order. The sorted
+/// heap already contains the argmax in its last occupied slot. After k
+/// offers the heap is full, so a candidate with a strictly smaller signed
+/// high byte than slot zero cannot enter it. Delegate equal high bytes to
+/// the normal comparator for the remaining bytes and ID tie break.
+fn emit_sram_topk(asm: &mut ModelAsm, l: &StateWramLayout, k: u8) {
+    let pg = l.paged.expect("paged layout");
+    let vocab = l.topology.vocab as u16;
+    debug_assert!((1..=vocab).contains(&u16::from(k)));
+    asm.label("sram_topk");
+    ld16(asm, Reg16Data::HL, SRAM_FULL_LOGITS_BASE + 2);
+    ld16(asm, Reg16Data::DE, 0);
+    // B caches the sign-flipped worst high byte. It is refreshed after
+    // every offer and only used once at least k candidates have passed.
+    asm.label("sram_candidate");
+    ld_rr(asm, Reg8::A, Reg8::D);
+    asm.i(Instr::OrA {
+        src: AluSrc8::Reg(Reg8::A),
+    });
+    asm.jr(Some(Cond::NZ), "sram_full");
+    ld_rr(asm, Reg8::A, Reg8::E);
+    asm.i(Instr::CpA {
+        src: AluSrc8::Imm(k),
+    });
+    asm.jr(Some(Cond::C), "sram_offer");
+    asm.label("sram_full");
+    asm.i(Instr::Ld8RegFromHl { dst: Reg8::A });
+    asm.i(Instr::XorA {
+        src: AluSrc8::Imm(0x80),
+    });
+    asm.i(Instr::CpA {
+        src: AluSrc8::Reg(Reg8::B),
+    });
+    asm.jr(Some(Cond::C), "sram_next");
+    asm.label("sram_offer");
+    asm.i(Instr::Push {
+        src: Reg16Stack::HL,
+    });
+    asm.i(Instr::Push {
+        src: Reg16Stack::DE,
+    });
+    for offset in (0..3).rev() {
+        asm.i(Instr::LdAFromReg16Addr {
+            src: Reg16Addr::Hld,
+        });
+        a_to(asm, pg.cand_logit + offset);
+    }
+    ld_rr(asm, Reg8::A, Reg8::E);
+    a_to(asm, pg.cand_id);
+    ld_rr(asm, Reg8::A, Reg8::D);
+    a_to(asm, pg.cand_id + 1);
+    asm.call("heap_offer_one");
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::DE,
+    });
+    asm.i(Instr::Pop {
+        dst: Reg16Stack::HL,
+    });
+    a_from(asm, pg.heap_logit + 2);
+    asm.i(Instr::XorA {
+        src: AluSrc8::Imm(0x80),
+    });
+    ld_rr(asm, Reg8::B, Reg8::A);
+    asm.label("sram_next");
+    for _ in 0..3 {
+        asm.i(Instr::Inc16 { dst: Reg16Data::HL });
+    }
+    asm.i(Instr::Inc16 { dst: Reg16Data::DE });
+    for (reg, byte) in [(Reg8::E, vocab as u8), (Reg8::D, (vocab >> 8) as u8)] {
+        ld_rr(asm, Reg8::A, reg);
+        asm.i(Instr::CpA {
+            src: AluSrc8::Imm(byte),
+        });
+        asm.jr(Some(Cond::NZ), "sram_candidate");
+    }
+    let best = u16::from(k - 1);
+    mem_copy(asm, pg.argmax16, pg.heap_id + 2 * best, 2);
+    mem_copy(asm, pg.best_logit, pg.heap_logit + 3 * best, 3);
+    asm.i(Instr::Ret { cond: None });
+    emit_heap_offer_one(asm, l, k);
 }
 
 /// `heap_offer_pg`: offer each of the current output-page's `pg_len` logits to
@@ -9982,11 +10106,6 @@ pub(crate) fn emit_forward_ffn_block(
     if plan.moe.is_none() {
         set_bank(asm, params_bank);
     }
-    // ROWCNT2 := d_ff (16-bit)
-    ld_r_imm(asm, Reg8::A, (t.d_ff & 0xFF) as u8);
-    a_to(asm, ROWCNT2);
-    ld_r_imm(asm, Reg8::A, (t.d_ff >> 8) as u8);
-    a_to(asm, ROWCNT2 + 1);
     if plan.moe.is_none() {
         ld16(asm, Reg16Data::DE, scales_at(plan.params.blocks[block].0));
     } else if block == 0 && l.dumps_enabled {
@@ -10075,8 +10194,8 @@ pub(crate) fn emit_forward_final_head(asm: &mut ModelAsm, plan: &StateRomPlan) {
 
 /// Emit the paged head/argmax epilogue. `WramStreamed` keeps the legacy
 /// page-at-a-time construction. `SramFull` first materializes the lossless full
-/// i24 vector with lane-outer loop order, then copies each page back through
-/// the same WRAM fold routines. Both leave the final page resident at
+/// i24 vector with lane-outer loop order, then scans SRAM directly.
+/// Both leave the final page resident at
 /// [`StateWramLayout::logits`], the argmax at `paged.argmax16`, and the same
 /// sorted heap ready for `sample_paged`.
 fn emit_state_paged_epilogue(asm: &mut ModelAsm, plan: &StateRomPlan) {
@@ -10173,24 +10292,18 @@ fn emit_state_paged_epilogue(asm: &mut ModelAsm, plan: &StateRomPlan) {
                     }
                 }
             }
-            // Reuse the established fold machinery verbatim. Copying in page
-            // order also preserves the token-end contract: the final page is
-            // resident in the legacy WRAM logit page.
-            for page in 0..plan.n_logit_pages {
-                let base_id = (page * crate::state_model_ref::LOGIT_PAGE_IDS) as u16;
-                let page_len = ((page + 1) * crate::state_model_ref::LOGIT_PAGE_IDS)
-                    .min(t.vocab)
-                    .saturating_sub(page * crate::state_model_ref::LOGIT_PAGE_IDS);
-                emit_paged_fold_metadata(asm, pg, page, page_len, base_id);
-                emit_copy16(
-                    asm,
-                    SRAM_FULL_LOGITS_BASE + 3 * base_id,
-                    l.logits,
-                    3 * page_len,
-                );
-                asm.call("argmax_fold_pg");
-                asm.call("heap_offer_pg");
-            }
+            asm.call("sram_topk");
+            // Preserve the audit page and metadata at the token boundary.
+            let page = plan.n_logit_pages - 1;
+            let base_id = page * crate::state_model_ref::LOGIT_PAGE_IDS;
+            let page_len = t.vocab - base_id;
+            emit_paged_fold_metadata(asm, pg, page, page_len, base_id as u16);
+            emit_copy16(
+                asm,
+                SRAM_FULL_LOGITS_BASE + 3 * base_id as u16,
+                l.logits,
+                3 * page_len,
+            );
         }
     }
     // finalize + argmax id -> S_ARGMAX_ADDR low byte (charset feedback) and the
@@ -10342,9 +10455,14 @@ pub(crate) fn emit_state_routines_and_tables(
                     }
                 }
             }
-            emit_argmax_fold_pg(asm, l);
             let heap_k = paged_heap_k(t, sampler);
-            emit_heap_offer_pg(asm, l, heap_k);
+            match plan.paged_head_storage {
+                PagedHeadStorage::WramStreamed => {
+                    emit_argmax_fold_pg(asm, l);
+                    emit_heap_offer_pg(asm, l, heap_k);
+                }
+                PagedHeadStorage::SramFull => emit_sram_topk(asm, l, heap_k),
+            }
             if let Some(cfg) = sampler {
                 emit_rng_step(asm);
                 emit_smp_weight(asm, cfg.scale_q16());

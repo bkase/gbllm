@@ -11,14 +11,26 @@
 const PROMPT = "Deep in the forest";
 const PROMPT_BYTES = Array.from(PROMPT).map((char) => char.charCodeAt(0));
 const EXPECTED_PROMPT_IDS = [68, 101, 449, 298, 261, 806];
-const EXPECTED_GENERATED_IDS = [
+// verify.sh sets this flag only for the separately distilled checkpoint.
+const refined = typeof REFINED_CHAMPION !== "undefined" && REFINED_CHAMPION;
+const EXPECTED_GENERATED_IDS = refined ? [
+  44, 258, 554, 101, 273, 119, 108, 968, 795, 261, 417, 363,
+  101, 121, 46, 289, 273, 119, 108, 364, 258, 950, 800, 334,
+] : [
   44, 258, 476, 580, 543, 419, 258, 735, 892, 46, 289, 892,
   316, 405, 278, 945, 303, 261, 911, 278, 542, 386, 554, 946,
 ];
 const EXPECTED_INITIAL_RNG = 0x5eed;
 // Host mirror (`oracle_story_layout`) of prompt + continuation on the 18-column
 // framed page: the prompt stays on the page and words never split.
-const EXPECTED_STORY_ROWS = [
+const EXPECTED_STORY_ROWS = refined ? [
+  "Deep in the       ",
+  "forest, a wise owl",
+  "watched over the  ",
+  "valley. The owl   ",
+  "had a special     ",
+  ...Array(7).fill("                  "),
+] : [
   "Deep in the       ",
   "forest, a girl    ",
   "named Mia found a ",
@@ -32,7 +44,7 @@ const EXPECTED_STORY_ROWS = [
   "                  ",
   "                  ",
 ];
-const STEADY_SECONDS_GATE = 10.05;
+const STEADY_SECONDS_GATE = refined ? 8.80 : 10.05;
 const M_CYCLES_PER_SECOND = 1048576;
 
 const IDLE_FRAME_BUDGET = 100000;
@@ -313,8 +325,8 @@ assert(
 );
 const finalCaret = Array.from(gb.read(CARET_OAM, 2));
 assert(
-  arraysEqual(finalCaret, [16 + 8 * 7, 16 + 8 * 12]),
-  `final caret sprite is not after "wishes": ${JSON.stringify(finalCaret)}`,
+  arraysEqual(finalCaret, refined ? [16 + 8 * 5, 16 + 8 * 13] : [16 + 8 * 7, 16 + 8 * 12]),
+  `final caret sprite is misplaced: ${JSON.stringify(finalCaret)}`,
 );
 const rngAfterGeneration = readU16Le(symbols.rng);
 const steadyMCycles = generationBoundaryMCycles.slice(1);

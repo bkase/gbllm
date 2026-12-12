@@ -197,6 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut int_bits = 0.0f64;
     let mut target_bytes = 0usize;
     let mut argmax_agree = 0usize;
+    let mut int_correct = 0usize;
     let mut stats = StateForwardStats::new();
     for position in 0..positions {
         let f_logits: Vec<f64> = f32_state_forward_hopfield_at(
@@ -231,6 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .id_bytes(target as u16)
             .ok_or_else(|| invalid_data(format!("target id {target} is outside the tokenizer")))?
             .len();
+        int_correct += usize::from(trace.argmax_full == target);
         argmax_agree += usize::from(argmax(&f_logits) == trace.argmax_full);
     }
 
@@ -239,6 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bpb_gap = int_bpb - f32_bpb;
     let agreement = argmax_agree as f64 / positions as f64;
     println!("positions={positions} target_bytes={target_bytes}");
+    println!("deployed_int_top1_correct={int_correct}");
     println!("hardened_f32_bits_per_raw_byte={f32_bpb:.6}");
     println!("deployed_int_bits_per_raw_byte={int_bpb:.6}");
     println!("int_minus_f32_bits_per_raw_byte={bpb_gap:+.6} (limit {MAX_INT_BPB_GAP:.3})");

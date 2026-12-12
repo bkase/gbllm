@@ -21,6 +21,10 @@ fi
 cd "$root"
 cargo build --quiet --release -p gbf-debug
 mkdir -p "$out"
+if [[ "${4:-}" == "--refined" ]]; then
+  { echo 'const REFINED_CHAMPION = true;'; cat "$script"; } >"$out/refined.js"
+  script="$out/refined.js"
+fi
 
 "$debugger" init \
   --rom "$rom" \
