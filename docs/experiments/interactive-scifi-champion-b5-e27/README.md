@@ -1,4 +1,4 @@
-# Interactive Sci-Fi & Fantasy 5-Block E=27 Split-Head L128 Hopfield Cartridge (506 / 512 ROM Banks)
+# Interactive Sci-Fi & Fantasy 5-Block E=27 Split-Head L128 Hopfield Cartridge
 
 > **Status: verified end-to-end production-style ROM artifact with the "Pocket Oracle" UI, deployed integer quality gate, 5-prompt bit-exact host-vs-ROM parity (token IDs and the whole VRAM story page), JOYP-only `gbf-debug` acceptance, and a real emulator-recorded DMG video.**
 
@@ -7,6 +7,122 @@ This cartridge replaces the 6th FFN block of the previous 27-expert MoE flagship
 Compared to the previous 28k-step 6-block E=27 flagship, this 15.5k-step 5-block Champion delivers **both** dramatically higher intelligence (**`-0.140 nats`** carried Hard-QAT CE, **`-0.0625 bpb`** deployed Game Boy integer quality gate, **`-1.444 nats`** mid-range entity recall) **and** faster steady generation (**`9.855 s/token`** mean with the animated UI vs `10.611 s/token` on a stock 4.194 MHz DMG) in **`506 / 512` ROM banks** (all **6/6 generated `POP`-stream head tiles**).
 
 ![Game Boy DMG framebuffer at THE END after JOYP prompt entry "Deep in the forest" and 24-token generation](framebuffer.png)
+
+## Faster prefill and longer-context distillation
+
+The [run report](../../../experiments/vsa-memory/runs/champion_context_report.json)
+includes checkpoint hashes, the student selection curve, paired integer scores,
+prompt timings, generated IDs and page hashes. Earlier results below describe
+their original builds.
+
+| Stock DMG emulation | Refined at `5c77f11` | Faster runtime, same weights | Post-trained |
+|---|---:|---:|---:|
+| Prefill, seconds | 25.503 | 20.476 | 20.446 |
+| START to first visible token, seconds | 26.036 | 21.010 | 20.980 |
+| Steady seconds/token | 8.512 | 7.984 | 7.998 |
+| Occupied banks of 512 | 506 | 511 | 511 |
+
+These are means over the five prompts below, with the animated UI at
+1,048,576 M-cycles/second. Prefill starts after BPE and ends after the last
+prompt forward pass. START to first output includes BPE, sampling and drawing.
+Steady timing uses the next 23 intervals per prompt. The original weights
+gave identical 120 sampled IDs and five complete VRAM pages across builds.
+The post-trained ROM matched its own integer host on all five prompts.
+The separate synthetic full-ring test averaged 9.311 s/token at steps 128–131,
+down from 9.637.
+
+For a multi-token prompt, the first token always sees an empty cache and
+zero recurrent state. At compile time we calculate the exact key, value and
+three expert IDs for every possible first token. The DMG still advances the
+recurrence and writes the ring. Single-token prompts and final prompt tokens
+still compute full logits. The table uses five spare banks with all six head
+tiles retained in the same 8 MiB ROM and 32 KiB SRAM. The builder keeps the
+regular prefix path when space is tight. Building the release cartridge took
+0.85 seconds in one local run, including table generation.
+
+Normalization now keeps cursors in registers. If every four-lane group in a
+T-MAC tile has absolute sum at most 127, biased table entries fit in one byte.
+The dot product counts carries and removes the bias. Larger groups use the
+full-width path. Emulator tests cover both sides of that threshold, split
+pages, bank transitions, repeated JOYP submissions and single-token prompts.
+
+### TX640 and the deployed student
+
+We resumed TX640 at step 8,000 with AdamW and ran 1,000 steps of 16 × 512
+tokens (8,192,000 total). Selection used EMA weights every 200 steps on the
+first 131,072 validation targets. Step 9,000 won. The source best and resume
+weights have identical SHA-256 hashes. On the last 262,144 validation targets,
+scored at both lengths with BF16, the larger gain came at the full context.
+
+| TX640 window | Original CE (nats) | Adapted CE (nats) | Original bits/byte | Adapted bits/byte |
+|---|---:|---:|---:|---:|
+| 256 | 1.38607 | 1.37967 | 0.65037 | 0.64736 |
+| 512 | 2.03527 | 1.33871 | 0.95498 | 0.62815 |
+
+We continued Refined Champion for 900 hard-QAT steps (14,745,600 tokens).
+The teacher sees the preceding 128 tokens for carried lanes and starts
+fresh on lane resets (15%), the first batch and corpus wrap. Student training
+uses next-token CE, the existing auxiliary penalties and 0.25 times the
+distillation loss at temperature 2. An earlier higher-rate attempt was
+interrupted with a worse selection score at step 900. We restarted from
+Refined with a peak learning rate of 0.00003. Step 900 minimized mean
+fresh and carried CE on the first 12 windows per lane with carried CE ≤ 1.82.
+The reloaded hardened export had zero maximum logit drift on two carried batches.
+
+For the deployed integer comparison, the Rust quality gate starts each
+validation lane tail with empty state and predicts 4,096 tokens. To exclude
+all lanes touching the teacher selection prefix, the main comparison uses
+lanes 8–63. These tails also exclude the student selection positions.
+Bits per byte fell in 43 of the 56 lanes and accuracy rose in 34.
+
+| Integer evaluation | Refined | Post-trained |
+|---|---:|---:|
+| Bits/byte, 229,376 targets outside both selections | 0.82980 | 0.82640 |
+| Top-1 accuracy, same targets | 55.832% | 55.925% |
+| Bits/byte, historical 64-lane benchmark | 0.83121 | 0.82732 |
+| Top-1 accuracy, historical benchmark | 55.785% | 55.958% |
+
+On the 40-batch GPU diagnostic, which includes the student selection windows,
+carried/fresh CE fell from 1.7471/1.8242 to 1.7396/1.8177. Recall CE improved
+at distances 16–63 (2.7158 to 2.7021) and worsened at 64–255 (3.1866 to
+3.1956). This is one seed on Sci-Fi fiction. Individual outputs can still
+repeat or break words, as in “The wizard castles and sweets.”
+
+### Reproduction
+
+Use the CUDA environment and the Sci-Fi artifacts configured in
+`experiments/vsa-memory/bench_eval.py`. Both training destinations must be new.
+The student checkpoint contains weights and provenance. Restarting from it
+initializes a new optimizer and empty recurrent state.
+
+```bash
+art=$HOME/gbllm-spark/training/artifacts
+base=$art/student_scifi_refined_b5_split128_e27
+tx=target/sprint/tx640
+out=target/sprint/continued
+rom=target/sprint/new-rom
+export PYTHONPATH=training
+python experiments/vsa-memory/posttrain_tx640.py "$tx"
+python experiments/vsa-memory/refine_champion.py "$out" \
+  --source "$base/student.pt" --teacher "$tx/best" --teacher-context 128 \
+  --start-window 1200 --steps 900 --eval-every 150 \
+  --lr-peak 0.00003 --lr-floor 0.000002 --seed 53
+cargo build --release -p gbf-bench --bin moe-quality-gate --bin verify-interactive-subword
+for run in "$base" "$out"; do
+  python experiments/vsa-memory/score_champion.py "$run" "$art/ds_scifi_1024/val.npy" --selection-prefix 131073
+  for prompt in "Deep in the forest" "The ancient dragon" "The wizard cast" "The robot opened" "A spaceship landed"; do
+    target/release/verify-interactive-subword "$run/ckpt" "$art/scifi_bpe_1024.json" 24 "$prompt"
+  done
+done
+cargo run --release -p gbf-cli -- compile --profile interactive-subword-dmg \
+  --checkpoint-export "$out/ckpt" --tokenizer "$art/scifi_bpe_1024.json" \
+  --tokens 24 --top-k 4 --temperature 0.6 --rng-seed 0x5EED --out "$rom"
+bash scripts/review/scifi-champion-b5-e27-acceptance/verify.sh \
+  "$rom/rom.gb" "$rom/rom.sym" "$rom/joy" --posttrained
+```
+
+The JOYP fixture pins the recorded checkpoint. A new training run may give
+different IDs. Use `--refined` for the original Refined weights.
 
 ## Refined Champion candidate
 

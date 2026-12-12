@@ -24,6 +24,9 @@ mkdir -p "$out"
 if [[ "${4:-}" == "--refined" ]]; then
   { echo 'const REFINED_CHAMPION = true;'; cat "$script"; } >"$out/refined.js"
   script="$out/refined.js"
+elif [[ "${4:-}" == "--posttrained" ]]; then
+  { echo 'const POSTTRAINED_CHAMPION = true;'; cat "$script"; } >"$out/posttrained.js"
+  script="$out/posttrained.js"
 fi
 
 "$debugger" init \

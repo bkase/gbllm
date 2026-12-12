@@ -1,4 +1,4 @@
-// End-to-end gbf-debug acceptance for the Champion 5-block 27-expert Split-Head L128 Hopfield (506/512-bank) Sci-Fi &
+// End-to-end gbf-debug acceptance for the Champion 5-block 27-expert Split-Head L128 Hopfield Sci-Fi &
 // Fantasy MoE interactive subword cartridge (`gbllm-scifi-champion-b5-split128-e27-interactive.gb`) with the
 // "Pocket Oracle" UI (framed word-wrapped story page on BG, keyboard / neural-console drawer on the window).
 //
@@ -11,9 +11,13 @@
 const PROMPT = "Deep in the forest";
 const PROMPT_BYTES = Array.from(PROMPT).map((char) => char.charCodeAt(0));
 const EXPECTED_PROMPT_IDS = [68, 101, 449, 298, 261, 806];
-// verify.sh sets this flag only for the separately distilled checkpoint.
+// verify.sh selects a golden sequence for each separately distilled checkpoint.
 const refined = typeof REFINED_CHAMPION !== "undefined" && REFINED_CHAMPION;
-const EXPECTED_GENERATED_IDS = refined ? [
+const posttrained = typeof POSTTRAINED_CHAMPION !== "undefined" && POSTTRAINED_CHAMPION;
+const EXPECTED_GENERATED_IDS = posttrained ? [
+  44, 258, 476, 580, 543, 419, 258, 737, 910, 46, 289, 910,
+  316, 337, 268, 297, 44, 362, 312, 316, 818, 46, 367, 292,
+] : refined ? [
   44, 258, 554, 101, 273, 119, 108, 968, 795, 261, 417, 363,
   101, 121, 46, 289, 273, 119, 108, 364, 258, 950, 800, 334,
 ] : [
@@ -23,7 +27,16 @@ const EXPECTED_GENERATED_IDS = refined ? [
 const EXPECTED_INITIAL_RNG = 0x5eed;
 // Host mirror (`oracle_story_layout`) of prompt + continuation on the 18-column
 // framed page: the prompt stays on the page and words never split.
-const EXPECTED_STORY_ROWS = refined ? [
+const EXPECTED_STORY_ROWS = posttrained ? [
+  "Deep in the       ",
+  "forest, a girl    ",
+  "named Mia found a ",
+  "hidden path. The  ",
+  "path was rough,   ",
+  "but she was brave.",
+  "She p             ",
+  ...Array(5).fill("                  "),
+] : refined ? [
   "Deep in the       ",
   "forest, a wise owl",
   "watched over the  ",
@@ -44,7 +57,7 @@ const EXPECTED_STORY_ROWS = refined ? [
   "                  ",
   "                  ",
 ];
-const STEADY_SECONDS_GATE = refined ? 8.80 : 10.05;
+const STEADY_SECONDS_GATE = posttrained ? 8.30 : refined ? 8.80 : 10.05;
 const M_CYCLES_PER_SECOND = 1048576;
 
 const IDLE_FRAME_BUDGET = 100000;
@@ -270,6 +283,12 @@ for (let i = 0; i < promptTokenIds.length; i += 1) {
   warmBoundaryMCycles.push(Number(boundary.run.m_cycles_floor_consumed));
 }
 
+if (posttrained) {
+  const prefillSeconds = warmBoundaryMCycles.reduce((a, b) => a + b, 0) / M_CYCLES_PER_SECOND;
+  assert(warmBoundaryMCycles[0] < M_CYCLES_PER_SECOND, "first prompt ID took over a second");
+  assert(prefillSeconds <= 23.5, `prefill took ${prefillSeconds.toFixed(3)} seconds`);
+}
+
 const firstBoundary = stepAndRunTo(
   symbols.tokenBoundary,
   MODEL_BOUNDARY_BUDGET,
@@ -323,9 +342,10 @@ assert(
   transcript.rows[0].startsWith("Deep in the") && transcript.rows[1].startsWith("forest,"),
   "prompt and continuation must share the page",
 );
+const writtenRows = EXPECTED_STORY_ROWS.filter((row) => row.trimEnd().length > 0);
 const finalCaret = Array.from(gb.read(CARET_OAM, 2));
 assert(
-  arraysEqual(finalCaret, refined ? [16 + 8 * 5, 16 + 8 * 13] : [16 + 8 * 7, 16 + 8 * 12]),
+  arraysEqual(finalCaret, [16 + 8 * writtenRows.length, 16 + 8 * writtenRows[writtenRows.length - 1].trimEnd().length]),
   `final caret sprite is misplaced: ${JSON.stringify(finalCaret)}`,
 );
 const rngAfterGeneration = readU16Le(symbols.rng);

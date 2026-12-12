@@ -214,10 +214,10 @@ def load_bpe():
     return BPEModel.load(TOKENIZER_JSON)
 
 
-def load_teacher(device="cuda") -> TransformerTeacher:
+def load_teacher(device="cuda", *, source=TEACHER_DIR) -> TransformerTeacher:
     from gbtrain_torch.teacher import load_teacher_checkpoint
 
-    t = load_teacher_checkpoint(TEACHER_DIR, device=device)
+    t = load_teacher_checkpoint(source, device=device)
     t.eval()
     for p in t.parameters():
         p.requires_grad_(False)

@@ -11,11 +11,26 @@ from pathlib import Path
 import numpy as np
 
 
+def summarize(results):
+    size = sum(n for n, _, _ in results)
+    positions = len(results) * 4096
+    return {
+        "positions": positions,
+        "target_bytes": size,
+        "bpb": sum(n * b for n, b, _ in results) / size,
+        "top1": sum(c for _, _, c in results) / positions,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bridge", type=Path)
     parser.add_argument("validation", type=Path)
     parser.add_argument("--jobs", type=int, default=10)
+    parser.add_argument(
+        "--selection-prefix", type=int, default=0,
+        help="Also score lanes wholly beyond this many validation tokens used by the teacher.",
+    )
     args = parser.parse_args()
     # The 40-batch GPU benchmark touches positions 0..10240 inclusive.
     data = np.load(args.validation, mmap_mode="r")
@@ -24,6 +39,9 @@ def main():
         parser.error(
             "need a flat validation stream with disjoint selection and scoring windows"
         )
+    first = (args.selection_prefix + width - 1) // width
+    if args.selection_prefix < 0 or first >= 64:
+        parser.error("selection prefix must leave at least one complete lane")
     lanes = data[: 64 * width].reshape(64, width)[:, -4097:]
     with tempfile.TemporaryDirectory() as tmp:
 
@@ -46,19 +64,10 @@ def main():
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(score, range(64)))
-    size = sum(n for n, _, _ in results)
-    print(
-        json.dumps(
-            {
-                "positions": 64 * 4096,
-                "target_bytes": size,
-                "bpb": sum(n * b for n, b, _ in results) / size,
-                "top1": sum(c for _, _, c in results) / (64 * 4096),
-                "lanes": results,
-            },
-            indent=2,
-        )
-    )
+    report = {**summarize(results), "lanes": results}
+    if first:
+        report["after_selection"] = {"first_lane": first, **summarize(results[first:])}
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
