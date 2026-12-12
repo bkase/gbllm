@@ -482,6 +482,53 @@ fn tmac_moe_e16_v2048_ternary_norm_high_id_is_bit_exact() {
 }
 
 #[test]
+fn generated_head_boundary_rows_match_all_reference_logits() {
+    let topo = StateTopology {
+        n_experts: 27,
+        ..StateTopology::D192_MOE
+    };
+    let ck = synthetic_ternary_norm_moe_state_checkpoint(topo, 0xE270);
+    let mut embedding: Vec<f32> = (0..topo.vocab)
+        .flat_map(|id| ck.embedding_row_at(id).iter().copied())
+        .collect();
+    // Alternate the two paths in the first generated tile. Pin the peak
+    // so a single -16 code moves the nibble sum from 256 to 255.
+    let peak = embedding.iter().map(|v| v.abs()).fold(0.0, f32::max);
+    for id in 0..8 {
+        let start = id * topo.d_model;
+        embedding[start..start + 32].fill(0.0);
+        if id % 2 == 0 {
+            embedding[start + id] = -16.0 * peak / 127.0;
+        }
+        embedding[start + 32] = peak;
+    }
+    let fixture = StateCheckpoint::new_blocks(
+        topo,
+        embedding,
+        ck.state_in.clone(),
+        ck.state_out.clone(),
+        ck.decay_raw().to_vec(),
+        ck.blocks().to_vec(),
+    )
+    .unwrap();
+    let lowered = IntStateLoweredModel::lower(&fixture).unwrap();
+    for id in 0..8 {
+        let sum: i32 = lowered.head_i8_row_at(id)[..32]
+            .iter()
+            .map(|&w| (i32::from(w) + 128) >> 4)
+            .sum();
+        assert_eq!(sum, if id % 2 == 0 { 255 } else { 256 });
+    }
+    let rom = build_state_one_token_rom_with_paged_head_storage(
+        &lowered,
+        WeightLowering::TmacPacked,
+        PagedHeadStorage::SramFull,
+    )
+    .unwrap();
+    run_poisoned_sram_one_token_gate(&rom, &lowered, 65);
+}
+
+#[test]
 fn tmac_moe_e27_v1024_max_bank_tail_packed_gen_head_is_bit_exact_and_fast() {
     let topo = StateTopology {
         n_experts: 27,

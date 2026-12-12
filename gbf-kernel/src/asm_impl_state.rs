@@ -4934,7 +4934,7 @@ pub(crate) struct TmacGenHeadChunk {
 /// ld h, [hl]; ld l, a; ld sp, hl; ret` = 8 B) for a code-generated tied-head
 /// chunk.
 const GEN_HEAD_CHUNK_OVERHEAD: usize = 11;
-/// Exact byte size of one code-generated 32-lane (8-group × 4-plane) tied-head
+/// Maximum byte size of one code-generated 32-lane (8-group × 4-plane) tied-head
 /// output row.
 const GEN_HEAD_ROW_BYTES: usize = 210;
 /// Maximum generated tied-head rows fitting in one whole 16 KiB ROMX bank (`77`).
@@ -6254,20 +6254,20 @@ fn emit_tmac_gen_tile_run(asm: &mut ModelAsm) {
     asm.i(Instr::JpHl);
 }
 
-/// Pre-encoded 210-byte template and patch offsets for one code-generated
+/// Pre-encoded variable-size template and patch offsets for one code-generated
 /// 32-lane (8-group × 4-plane) tied-head output row.
 struct TmacGenHeadRowTemplate {
-    bytes: [u8; GEN_HEAD_ROW_BYTES],
+    bytes: Vec<u8>,
     lut_offs: [[usize; 8]; 4],
     out_off: usize,
 }
 
-/// Build the exact 210-byte straight-line SM83 template for one code-generated
+/// Build the straight-line SM83 template for one code-generated
 /// 32-lane (8-group × 4-plane) tied-head output row, returning the template
 /// bytes together with `lut_offs[plane_idx][g]` (byte offset of each 16-bit LE
 /// SRAM LUT address immediate for `plane_idx` 0..4 corresponding to planes 3,
 /// 2, 1, 0) and `out_off` (byte offset of the 16-bit LE SRAM logit address).
-fn build_tmac_gen_head_row_template() -> Result<TmacGenHeadRowTemplate, ModelRomError> {
+fn build_tmac_gen_head_row_template(fuse: bool) -> Result<TmacGenHeadRowTemplate, ModelRomError> {
     let mut tpl = Vec::with_capacity(GEN_HEAD_ROW_BYTES);
     let mut lut_offs = [[0usize; 8]; 4];
     fn push(tpl: &mut Vec<u8>, instr: Instr) -> Result<(), ModelRomError> {
@@ -6276,7 +6276,8 @@ fn build_tmac_gen_head_row_template() -> Result<TmacGenHeadRowTemplate, ModelRom
     }
 
     for (p_idx, lut_row) in lut_offs.iter_mut().enumerate() {
-        // Group 0: LD SP, addr / POP HL
+        // While fusing plane 2, HL already contains the plane 3 sum x 4.
+        let accumulate = fuse && p_idx == 1;
         lut_row[0] = tpl.len() + 1;
         push(
             &mut tpl,
@@ -6288,9 +6289,16 @@ fn build_tmac_gen_head_row_template() -> Result<TmacGenHeadRowTemplate, ModelRom
         push(
             &mut tpl,
             Instr::Pop {
-                dst: Reg16Stack::HL,
+                dst: if accumulate {
+                    Reg16Stack::BC
+                } else {
+                    Reg16Stack::HL
+                },
             },
         )?;
+        if accumulate {
+            push(&mut tpl, Instr::AddHl { src: Reg16Data::BC })?;
+        }
         // Groups 1..8: LD SP, addr / POP BC / ADD HL, BC
         for off_slot in lut_row.iter_mut().skip(1) {
             *off_slot = tpl.len() + 1;
@@ -6309,8 +6317,13 @@ fn build_tmac_gen_head_row_template() -> Result<TmacGenHeadRowTemplate, ModelRom
             )?;
             push(&mut tpl, Instr::AddHl { src: Reg16Data::BC })?;
         }
-        if p_idx == 0 {
-            // Plane 3 (MSB): A:DE := sx24(HL) << 2
+        if fuse && p_idx == 0 {
+            push(&mut tpl, Instr::AddHl { src: Reg16Data::HL })?;
+            push(&mut tpl, Instr::AddHl { src: Reg16Data::HL })?;
+            continue;
+        }
+        if p_idx == 0 || accumulate {
+            // First complete sum: A:DE := sx24(HL) << 2
             push(
                 &mut tpl,
                 Instr::Ld8Reg {
@@ -6477,23 +6490,33 @@ fn build_tmac_gen_head_row_template() -> Result<TmacGenHeadRowTemplate, ModelRom
     )?;
     push(&mut tpl, Instr::Ld8HlFromReg { src: Reg8::A })?;
 
-    debug_assert_eq!(
-        tpl.len(),
-        GEN_HEAD_ROW_BYTES,
-        "generated tied-head row template must be exactly {GEN_HEAD_ROW_BYTES} bytes"
-    );
-    let mut arr = [0u8; GEN_HEAD_ROW_BYTES];
-    arr.copy_from_slice(&tpl);
+    if tpl.len() > GEN_HEAD_ROW_BYTES {
+        return Err(ModelRomError::UnsupportedTopology {
+            detail: format!("Generated head template exceeds {GEN_HEAD_ROW_BYTES} bytes"),
+        });
+    }
     Ok(TmacGenHeadRowTemplate {
-        bytes: arr,
+        bytes: tpl,
         lut_offs,
         out_off,
     })
 }
 
+/// The top two base-4 digits form a nonnegative upper nibble. For any
+/// signed byte activation, a coefficient sum <= 255 bounds every partial
+/// by 255 * 128 = 32640. Padded lanes contribute zero digits.
+fn can_fuse_head_planes(tile_and_rest: &[i8]) -> bool {
+    tile_and_rest
+        .iter()
+        .take(32)
+        .map(|&w| ((i16::from(w) + 128) >> 4) as u16)
+        .sum::<u16>()
+        <= 255
+}
+
 /// Emit one callable code-generated tied-head chunk covering output IDs
 /// `id_lo .. id_lo + rows` for 32-lane tile `tile` (`groups_per_tile == 8`).
-/// Exact byte length: `GEN_HEAD_CHUNK_OVERHEAD + rows * GEN_HEAD_ROW_BYTES`.
+/// The placement planner reserves the unfused length as an upper bound.
 fn build_tmac_gen_head_chunk(
     model: &IntStateLoweredModel,
     tmac: TmacHeadPlan,
@@ -6501,7 +6524,7 @@ fn build_tmac_gen_head_chunk(
     id_lo: usize,
     rows: usize,
     rank4: &[u8; 256],
-    tpl: &TmacGenHeadRowTemplate,
+    templates: &[TmacGenHeadRowTemplate; 2],
 ) -> Result<Vec<u8>, ModelRomError> {
     debug_assert_eq!(tmac.groups_per_tile, 8);
     let t = model.topology;
@@ -6514,11 +6537,12 @@ fn build_tmac_gen_head_chunk(
         addr: crate::asm_impl_model::SPSAVE,
     })?);
 
-    // Straight-line body: 210 bytes per output row.
+    // Rows execute by fallthrough. Only the chunk has a published address.
     for id in id_lo..(id_lo + rows) {
         let row_start = out.len();
-        out.extend_from_slice(&tpl.bytes);
         let weights = model.head_i8_row_at(id);
+        let tpl = &templates[usize::from(can_fuse_head_planes(&weights[tile_lane0..]))];
+        out.extend_from_slice(&tpl.bytes);
         for (p_idx, plane) in (0..4usize).rev().enumerate() {
             let shift = 2 * plane;
             for (g, &lut_off) in tpl.lut_offs[p_idx].iter().enumerate() {
@@ -6565,7 +6589,11 @@ fn build_tmac_gen_head_chunk(
         out.extend_from_slice(&encode_instr(&instr)?);
     }
 
-    debug_assert_eq!(out.len(), expected_len);
+    if out.len() > expected_len {
+        return Err(ModelRomError::UnsupportedTopology {
+            detail: format!("Generated head chunk exceeds its {expected_len}-byte reservation"),
+        });
+    }
     Ok(out)
 }
 
@@ -11008,7 +11036,10 @@ pub(crate) fn assemble_state_rom(
     if let Some(tmac) = plan.tmac_head {
         let rank4 = gray_rank_base4_lut();
         if tmac.gen_tiles > 0 {
-            let tpl = build_tmac_gen_head_row_template()?;
+            let tpl = [
+                build_tmac_gen_head_row_template(false)?,
+                build_tmac_gen_head_row_template(true)?,
+            ];
             for (tile, chunks) in plan.gen_head_chunks.iter().enumerate() {
                 for ch in chunks {
                     let bytes = build_tmac_gen_head_chunk(
@@ -12508,6 +12539,34 @@ mod tests {
             "bank_count={}",
             rom_v2048.bank_count
         );
+    }
+
+    #[test]
+    fn generated_head_fusion_checks_one_tile_including_short_tail() {
+        let mut weights = [0i8; 33];
+        assert!(!can_fuse_head_planes(&weights)); // 32 * 8
+        weights[0] = -16;
+        assert!(can_fuse_head_planes(&weights)); // 31 * 8 + 7
+        assert!(can_fuse_head_planes(&[i8::MIN; 32]));
+        assert!(can_fuse_head_planes(&[i8::MAX; 17])); // 17 * 15
+        assert!(!can_fuse_head_planes(&[i8::MAX; 18]));
+    }
+
+    #[test]
+    fn generated_head_fusion_preserves_patch_sites_and_fits_reservation() {
+        for fused in [false, true] {
+            let tpl = build_tmac_gen_head_row_template(fused).unwrap();
+            if fused {
+                assert!(tpl.bytes.len() < GEN_HEAD_ROW_BYTES);
+            } else {
+                assert_eq!(tpl.bytes.len(), GEN_HEAD_ROW_BYTES);
+            }
+            let mut previous = 0;
+            for offset in tpl.lut_offs.into_iter().flatten().chain([tpl.out_off]) {
+                assert!(offset > previous && offset + 2 <= tpl.bytes.len());
+                previous = offset + 1;
+            }
+        }
     }
 
     #[test]
