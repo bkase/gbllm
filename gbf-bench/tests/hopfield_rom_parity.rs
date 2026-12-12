@@ -444,7 +444,7 @@ fn hopfield_champion_e27x5_sampling_rom_full_logit_state_and_ring_parity() {
         );
         // Fixed checkpoint and RNG. Before the word square, Hopfield and
         // SRAM scan optimizations these steps took 9.06–9.23 million M-cycles.
-        assert!(m < 8_820_000, "Champion token {tok} took {m} M-cycles");
+        assert!(m < 8_600_000, "Champion token {tok} took {m} M-cycles");
         let ctx = format!("champion token {tok}");
         let logits: Vec<i32> = trace.logit_pages.iter().flatten().copied().collect();
         assert_eq!(
@@ -495,7 +495,14 @@ fn synthetic_bpe(vocab: usize) -> (BpeModel, Vec<Vec<u8>>, Vec<(u16, u16)>) {
         hex.insert(b.to_string(), serde_json::json!(format!("{b:02x}")));
     }
     for rank in 0..(vocab - 256) {
-        let (a, b) = ((rank / 256) as u16, (rank % 256) as u16);
+        // Exercise the last and first 75-byte records on either side of
+        // a bank boundary (218 rows/bank), and the final vocabulary id.
+        let (a, b) = match 256 + rank {
+            435 => (88, 65),  // XA
+            436 => (88, 66),  // XB
+            1023 => (88, 67), // XC
+            _ => ((rank / 256) as u16, (rank % 256) as u16),
+        };
         merges.push((a, b));
         id_bytes.push(vec![a as u8, b as u8]);
         hex.insert(
@@ -545,13 +552,31 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
     assert_eq!((rom.rom[0x0147], rom.rom[0x0149]), (0x1A, 0x03));
     let hw = rom.layout.hopfield.expect("Hopfield WRAM");
 
-    for (round, prompt) in ["ABCD", "Q"].into_iter().enumerate() {
+    // Keep the same cartridge running across prompts. Only the sampler's
+    // RNG should carry over when START returns to the keyboard.
+    let mut emu = emu_for(&rom.rom);
+    match emu.run_fast_until_pc(rom.idle_pc, budget()) {
+        Ok(RunOutcome::TrapHit { .. }) => {}
+        other => panic!("boot: {other:?}"),
+    }
+    for bank in 1..4u8 {
+        sram_fill(&mut emu, bank, |a| 0x5A ^ (a >> 3) as u8 ^ bank);
+    }
+    let mut rng = XorShift16::new(rom.rng_seed);
+    for (prompt, first) in [
+        ("ABCD", 65),
+        ("XAZ", 435),
+        ("XBZ", 436),
+        ("XCZ", 1023),
+        ("Q", 81),
+    ] {
         let prompt_ids = bpe.encode(prompt);
+        assert_eq!(prompt_ids[0], first);
         // Host: prefill every prompt id with the full step (independent oracle
         // for the device's shortened prefix path), then sample/feed back.
         let mut st = lowered.zero_state();
         let mut ring = lowered.new_hopfield_state().expect("ring");
-        let mut rng = XorShift16::new(rom.rng_seed);
+        let rng_before = rng.state();
         let mut trace = None;
         for &id in &prompt_ids {
             trace = Some(lowered.step(usize::from(id), &mut st, Some(&mut ring)));
@@ -564,16 +589,6 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             if g + 1 < n_gen {
                 trace = lowered.step(pick, &mut st, Some(&mut ring));
             }
-        }
-        // Device: fresh boot per round keeps the RNG seed contract simple.
-        let _ = round;
-        let mut emu = emu_for(&rom.rom);
-        match emu.run_fast_until_pc(rom.idle_pc, budget()) {
-            Ok(RunOutcome::TrapHit { .. }) => {}
-            other => panic!("boot: {other:?}"),
-        }
-        for bank in 1..4u8 {
-            sram_fill(&mut emu, bank, |a| 0x5A ^ (a >> 3) as u8 ^ bank);
         }
         let script = subword_typing_script(prompt.as_bytes(), &SUBWORD_KEY_BYTES).expect("script");
         for frame in &script {
@@ -591,7 +606,10 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(dev_ids, prompt_ids, "on-device BPE");
-        for i in 0..n_ids {
+        let mut warm_state = lowered.zero_state();
+        let mut warm_ring = lowered.new_hopfield_state().expect("ring");
+        for (i, &id) in dev_ids.iter().enumerate() {
+            let expected = lowered.step(usize::from(id), &mut warm_state, Some(&mut warm_ring));
             let start = emu.m_cycle_count_floor().0;
             run_to(&mut emu, rom.warm_boundary_pc);
             let m = emu.m_cycle_count_floor().0 - start;
@@ -609,6 +627,31 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
                 (i + 1) as u8,
                 "prefill ring growth"
             );
+            assert_eq!(usize::from(emu.peek(hw.ring_head).unwrap()), warm_ring.head);
+            check_ring(&mut emu, &warm_ring, true, i);
+            assert_eq!(
+                emu.peek_range(rom.layout.state, 4 * warm_state.len())
+                    .unwrap(),
+                i32_bytes(&warm_state)
+            );
+            assert_eq!(
+                emu.peek_range(S_RNG_ADDR, 2).unwrap(),
+                rng_before.to_le_bytes()
+            );
+            if i > 0 && i + 1 < n_ids {
+                assert!(m < 3_820_000, "prefix insert took {m} M");
+            }
+            if i == 0 && n_ids > 1 {
+                assert!(m < DMG_M_CYCLES_PER_SECOND, "cold insert took {m} M");
+                let sh = rom.layout.shell.unwrap();
+                assert_eq!(
+                    emu.peek_range(sh.ui_tel_experts(), 3).unwrap(),
+                    expected.selected_experts[..3]
+                        .iter()
+                        .map(|&e| e as u8)
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         let mut dev_seq = Vec::new();
         for g in 0..n_gen {
@@ -641,7 +684,15 @@ fn hopfield_champion_e27x5_typed_shell_prefill_and_generation_match_host() {
             "prompt {prompt:?}: ring metadata"
         );
         check_ring(&mut emu, &ring, true, 0);
+        for _ in 0..8 {
+            run_to(&mut emu, rom.idle_pc);
+        }
+        emu.set_joypad(JoypadFrame::pressed(gbf_hw::joypad::Button::Start));
         run_to(&mut emu, rom.idle_pc);
+        emu.set_joypad(JoypadFrame::default());
+        for _ in 0..60 {
+            run_to(&mut emu, rom.idle_pc);
+        }
     }
 }
 
@@ -717,7 +768,7 @@ fn hopfield_champion_e27x5_full_ring_steady_state_timing_and_parity() {
     check_ring(&mut emu, &ring, true, 0);
     let full: Vec<u64> = cycles[128..].to_vec();
     // Budget both readers scanning all 128 slots.
-    assert!(full.iter().all(|&m| m < 10_200_000), "full ring: {full:?}");
+    assert!(full.iter().all(|&m| m < 9_900_000), "full ring: {full:?}");
     let mean = full.iter().sum::<u64>() as f64 / full.len() as f64;
     eprintln!(
         "Champion full-ring (valid_len=128) tokens 128..131: {full:?} M; mean {:.0} M = {:.3} s/tok; \

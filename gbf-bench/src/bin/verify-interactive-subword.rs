@@ -93,6 +93,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("PARITY GATE FAILED for prompt {prompt:?}: {res:#?}").into());
         }
         let gen_m = &res.generation.generation_m_cycles;
+        let warm = &res.generation.warmup_m_cycles;
+        let prefill = warm.iter().sum::<u64>();
+        let first = res.tokenization_m_cycles + prefill + gen_m.first().copied().unwrap_or(0);
+        println!(
+            "  prefill_m={warm:?} prefill_s={:.3} start_to_first_s={:.3}",
+            prefill as f64 / m_per_sec,
+            first as f64 / m_per_sec,
+        );
         let steady = if gen_m.len() > 1 {
             &gen_m[1..]
         } else {

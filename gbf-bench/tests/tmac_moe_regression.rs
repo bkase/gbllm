@@ -691,3 +691,57 @@ fn sram_topk_keeps_lowest_ids_across_pages_when_all_logits_tie() {
     .unwrap();
     run_poisoned_sram_one_token_gate(&rom, &model, 7);
 }
+
+#[test]
+fn tmac_byte_lookup_boundary_on_primary_and_split_pages() {
+    use gbf_bench::stateful::run_state_rom_gate_lowered;
+    use gbf_kernel::model_ref::{BlockWeights, TernaryLayer};
+
+    let t = StateTopology {
+        n_blocks: 1,
+        d_model: 192,
+        state_slots: 192,
+        d_ff: 192,
+        ..StateTopology::ARM_B
+    };
+    let d = t.d_model;
+    let zero = || TernaryLayer::new(d, d, vec![0; d * d], vec![1; d]).unwrap();
+    // RMS divisor 32, four magnitudes [31 or 32, 32, 32, 32]. Match
+    // signs so one lookup must return 255 or 256 after the +128 bias.
+    // The last group of either tile uses the non-contiguous WRAM page.
+    let mut embedding = vec![31.0 / 32.0; d * t.vocab];
+    let mut weights = vec![0; d * d];
+    for (id, start) in [124, 124, 188, 188].into_iter().enumerate() {
+        for (i, sign) in [1, -1, 1, -1].into_iter().enumerate() {
+            let raw = if id % 2 == 0 && i == 0 { 62.0 } else { 64.0 };
+            embedding[id * d + start + i] = f32::from(sign) * raw / 32.0;
+            weights[id * d + start + i] = sign;
+        }
+    }
+    let up = TernaryLayer::new(d, d, weights, vec![64; d]).unwrap();
+    let ck = StateCheckpoint::new(
+        t,
+        embedding,
+        zero(),
+        zero(),
+        vec![128; d],
+        vec![BlockWeights { up, down: zero() }],
+    )
+    .unwrap();
+    let model = IntStateLoweredModel::lower(&ck).unwrap();
+    let cases = (0..4)
+        .map(|id| {
+            let trace = model.forward(id, &mut model.zero_state());
+            assert_eq!(trace.block0_up_acc[id as usize], 127 + i16::from(id % 2));
+            (0, id, model.zero_state())
+        })
+        .collect::<Vec<_>>();
+    let report = run_state_rom_gate_lowered(&model, &cases, WeightLowering::TmacPacked).unwrap();
+    assert!(report.all_byte_exact, "{:?}", report.runs);
+    for pair in report.runs.chunks_exact(2) {
+        assert!(
+            pair[0].m_cycles < pair[1].m_cycles,
+            "narrow path should save cycles"
+        );
+    }
+}

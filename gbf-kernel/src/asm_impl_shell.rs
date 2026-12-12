@@ -2634,8 +2634,28 @@ fn build_state_subword_shell_rom_impl(
     extra_lengths.push(ui_bank_bytes);
     extra_lengths.push(tokenizer_bank_bytes);
     extra_lengths.extend(id_bytes_banks.iter().map(Vec::len));
-    let plan =
+    let mut plan =
         plan_state_rom_with_extra_lengths(model, layout, &extra_lengths, lowering, true, storage)?;
+    let mut first = crate::asm_impl_state::FirstWrite::plan(model, plan.bank_count);
+    if let Some(table) = &first {
+        // Reserve whole banks before placing the generated head chunks.
+        extra_lengths.extend(std::iter::repeat_n(BANK_BYTES, table.banks));
+        let reserved = plan_state_rom_with_extra_lengths(
+            model,
+            plan.layout.clone(),
+            &extra_lengths,
+            lowering,
+            true,
+            storage,
+        )?;
+        if reserved.bank_count <= plan.bank_count.next_power_of_two()
+            && reserved.tmac_head.map(|h| h.gen_tiles) >= plan.tmac_head.map(|h| h.gen_tiles)
+        {
+            plan = reserved;
+        } else {
+            first = None;
+        }
+    }
     let ui_bank = plan.extras_bank0();
     let tokenizer_bank = ui_bank + 1;
     let id_bytes_bank0 = tokenizer_bank + 1;
@@ -2754,6 +2774,16 @@ fn build_state_subword_shell_rom_impl(
         // Hopfield: the intermediate id must still reach its KV insertion
         // (state stage + blocks 0..=write_after_block + K/V + insert), but
         // skips both reads, the later blocks, the head and the sampler.
+        if first.is_some() {
+            a_from(&mut asm, sh.widx);
+            asm.i(Instr::OrA {
+                src: AluSrc8::Reg(Reg8::A),
+            });
+            asm.jr(Some(Cond::NZ), "ss_warm_prefix");
+            asm.call("hop_first_token");
+            asm.jr(None, "ss_warm_ui");
+            asm.label("ss_warm_prefix");
+        }
         asm.call("hop_prefill_token");
     } else {
         asm.call("advance_state");
@@ -2876,6 +2906,14 @@ fn build_state_subword_shell_rom_impl(
     asm.label("subword_forward_pass");
     emit_state_forward_body(&mut asm, &plan);
     asm.i(Instr::Ret { cond: None });
+    if let Some(table) = &first {
+        table.emit(
+            &mut asm,
+            (ui_bank + extra_banks) as u16,
+            plan.layout.hopfield.expect("first write requires Hopfield"),
+            sh,
+        );
+    }
     oracle::emit_oracle_tick(
         &mut asm,
         &sh,
@@ -2897,6 +2935,9 @@ fn build_state_subword_shell_rom_impl(
     extra_payloads.push(ui_bytes);
     extra_payloads.push(tokenizer_bytes);
     extra_payloads.extend(id_bytes_banks);
+    if let Some(table) = first {
+        extra_payloads.extend(table.build(model));
+    }
     let (rom, rom_size, table_bytes) =
         assemble_state_rom("GBFSUBSHELL", driver, &plan, model, &extra_payloads)?;
     let (head_tiles, generated_head_tiles) = plan
@@ -3737,6 +3778,9 @@ mod tests {
             ))
             .expect("hopfield attaches");
         let lowered = IntStateLoweredModel::lower(&ck).expect("champion lowers");
+        use crate::asm_impl_state::FirstWrite;
+        assert_eq!(FirstWrite::plan(&lowered, 507).unwrap().banks, 5);
+        assert!(FirstWrite::plan(&lowered, 508).is_none());
         let cfg = crate::decode::SamplerConfig::new(8, 2253).expect("sampler");
         let (id_bytes, merges) = synthetic_subword_tables();
         let font = vec![0u8; SUBWORD_FONT_BYTES];
